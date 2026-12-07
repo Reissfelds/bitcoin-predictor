@@ -11,8 +11,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import brier_score_loss
 from concurrent.futures import ThreadPoolExecutor
-st.set_page_config(page_title='Bitcoin Predictor V4',layout='wide')
-st.title('₿ Bitcoin Predictor V4')
+st.set_page_config(page_title='Bitcoin Predictor V5',layout='wide')
+st.title('₿ Bitcoin Predictor V5')
 st.caption('Experimental forecasts • Coinbase BTC/USD • UTC • Paper testing only')
 URL='https://api.exchange.coinbase.com/products/BTC-USD'
 @st.cache_data(ttl=900)
@@ -43,19 +43,11 @@ def train(d):
             start=int(len(X)*a);stop=int(len(X)*b);m=models()[name];m.fit(X.iloc[:start-1],y.iloc[:start-1]);p=m.predict_proba(X.iloc[start:stop])[:,1];probs.extend(p);actual.extend(y.iloc[start:stop])
         p=np.array(probs);a=np.array(actual);records.append({'Model':name,'Accuracy':float(np.mean((p>=.5)==a)),'Brier':brier_score_loss(a,p),'Tests':len(a)});reliability.extend({"Model":name,"Forecast":float(q),"Observed":float(f)} for f,q in zip(*calibration_curve(a,p,n_bins=8,strategy="quantile")));m=models()[name];m.fit(X,y);predictions.append(float(m.predict_proba(x.iloc[[-1]])[0,1]))
     return pd.DataFrame(records),predictions,float(max(np.mean(a),1-np.mean(a))),pd.DataFrame(reliability),brier_score_loss(a,baseline_probs)
-days=st.selectbox('Historical training days',[30,60,90]);target=st.number_input('Manual market target (0 = interval open)',min_value=0.,value=0.)
+days=st.sidebar.selectbox('Historical training days',[30,60,90],index=2);target=st.sidebar.number_input('Manual market target (0 = interval open)',min_value=0.,value=0.)
 try:
     with st.spinner('Loading historical candles and testing models…'): d=history(days,pd.Timestamp.now(tz='UTC').floor('15min'));scores,probs,baseline,reliability,base_brier=train(d)
 except Exception as e: st.error(f'Historical data/model unavailable: {e}');st.stop()
-st.dataframe(scores,hide_index=True);st.caption(f'Majority baseline: {baseline:.1%}. Walk-forward test; one-row purge. Models are not calibrated.')
-with st.expander('Historical probability reliability'):
-    st.caption(f'Past-only frequency baseline Brier: {base_brier:.4f}. Lower is better. Reliability is diagnostic, not fitted calibration.')
-    fig=go.Figure()
-    fig.add_scatter(x=[0,1],y=[0,1],name='Ideal',mode='lines')
-    for name,g in reliability.groupby('Model'): fig.add_scatter(x=g.Forecast,y=g.Observed,name=name,mode='lines+markers')
-    fig.update_layout(xaxis_title='Forecast probability',yaxis_title='Observed frequency',height=350)
-    st.plotly_chart(fig,use_container_width=True)
-fee=st.number_input('Hypothetical total fee per contract ($)',min_value=0.,max_value=1.,value=.02,step=.01)
+fee=st.sidebar.number_input('Hypothetical total fee per contract ($)',min_value=0.,max_value=1.,value=.02,step=.01)
 @st.cache_data(ttl=15)
 def get_json(url,params=None):
     r=requests.get(url,params=params,timeout=8);r.raise_for_status();return r.json()
@@ -68,7 +60,33 @@ def live():
         p=float(np.mean(probs));st.metric('Next full candle up estimate',f'{p:.1%}');st.caption('Forecast is from last closed 15-minute candle, not a rolling 15-minute forecast.')
         fresh=d.index[-1]==now.floor('15min')-pd.Timedelta(minutes=15)
         if not fresh: st.warning('Historical model is stale; refreshing historical data.');st.rerun()
-        st.caption('Model agreement: '+str(sum(q>=.5 for q in probs))+'/3 models estimate up.');st.info('NO VALIDATED SIGNAL — experimental model; paper testing only')
+        confidence=max(p,1-p)
+        direction='UP' if p>=.5 else 'DOWN'
+        signal='NO CLEAR SIGNAL' if confidence<.55 else ('Moderate' if confidence<.65 else 'Strong (unvalidated)')
+        c1,c2=st.columns(2);c1.metric('Full candle direction',direction);c2.metric('Directional confidence',f'{confidence:.1%}')
+        st.progress(p,text=f'UP {p:.1%} | DOWN {1-p:.1%}')
+        st.caption(f'{signal} • heuristic confidence bands, not validated trading signals')
+        vol=np.log(d.close).diff().rolling(16).std()
+        strike=0; q=None; ticker=None
+        st.metric('Estimated closing price (zero-drift proxy)',f'${price:,.2f}')
+        st.subheader('Kalshi market comparison')
+        try:
+            markets=get_json('https://api.elections.kalshi.com/trade-api/v2/markets',{'series_ticker':'KXBTC15M','status':'open','limit':20}).get('markets',[])
+
+            active=[m for m in markets if abs((pd.Timestamp(m['close_time'])-end).total_seconds())<2]
+            strike=target if target>0 else float(active[0].get('floor_strike') or 0) if len(active)==1 else 0
+            if strike>0 and seconds>0 and vol.iloc[-1]>0:
+                q=float(norm.sf(np.log(strike/price)/(vol.iloc[-1]*np.sqrt(seconds/900))))
+                ticker=active[0]['ticker'] if len(active)==1 and target==0 else None
+                c1,c2=st.columns(2);c1.metric('Kalshi target' if ticker else 'Manual target',f'${strike:,.2f}');c2.metric('Above target (proxy)',f'{q:.1%}')
+                st.metric('Target direction (proxy)','ABOVE' if q>=.5 else 'BELOW');st.caption(f'Target ${strike:,.2f}; zero-drift normal model, Coinbase proxy, not calibrated or settlement verified.')
+                if len(active)==1 and target==0:
+                    m=active[0];ask=float(m.get('yes_ask_dollars') or 0);noask=float(m.get('no_ask_dollars') or 0)
+                    if 0<ask<1: st.metric('Illustrative YES net expectation',f'${q-ask-fee:+.3f}')
+                    if 0<noask<1: st.metric('Illustrative NO net expectation',f'${1-q-noask-fee:+.3f}')
+                    st.caption('Per $1 payout; user-entered fee assumption, no fills or verified settlement. Not a trading signal.')
+            else: st.info('No unambiguous target; enter a manual target for a proxy estimate.')
+        except Exception as e: st.warning(f'Kalshi comparison unavailable: {e}')
         fig=go.Figure(go.Candlestick(x=d.index[-96:],open=d.open.tail(96),high=d.high.tail(96),low=d.low.tail(96),close=d.close.tail(96)));fig.update_layout(xaxis_rangeslider_visible=False,height=380);st.plotly_chart(fig,use_container_width=True)
         st.metric('Support (4h low)',f'${d.low.tail(16).min():,.2f}');st.metric('Resistance (4h high)',f'${d.high.tail(16).max():,.2f}');st.metric('15m realized volatility',f'{np.log(d.close).diff().tail(16).std():.2%}')
         st.subheader('Market microstructure')
@@ -89,29 +107,40 @@ def live():
         except Exception as e: st.warning(f'Kraken unavailable: {e}')
         ret=np.log(d.close).diff();vol=ret.rolling(16).std();trend=abs(np.log(d.close.iloc[-1]/d.close.iloc[-17]));threshold=vol.iloc[-1]*4
         st.metric('Market regime','High volatility' if vol.iloc[-1]>vol.quantile(.8) else ('Trending' if trend>threshold else 'Sideways'));st.caption('Heuristic regime and live microstructure are diagnostic only; not trained model inputs.')
-        st.subheader('Kalshi market comparison')
-        try:
-            markets=get_json('https://api.elections.kalshi.com/trade-api/v2/markets',{'series_ticker':'KXBTC15M','status':'open','limit':20}).get('markets',[])
-            st.dataframe(pd.DataFrame(markets).reindex(columns=['ticker','title','close_time','yes_bid_dollars','yes_ask_dollars','floor_strike']),hide_index=True)
-            active=[m for m in markets if abs((pd.Timestamp(m['close_time'])-end).total_seconds())<2]
-            strike=target if target>0 else float(active[0].get('floor_strike') or 0) if len(active)==1 else 0
-            if strike>0 and seconds>0 and vol.iloc[-1]>0:
-                q=float(norm.sf(np.log(strike/price)/(vol.iloc[-1]*np.sqrt(seconds/900))))
-                st.metric('Illustrative finish above target',f'{q:.1%}');st.caption(f'Target ${strike:,.2f}; zero-drift normal model, Coinbase proxy, not calibrated or settlement verified.')
-                if len(active)==1 and target==0:
-                    m=active[0];ask=float(m.get('yes_ask_dollars') or 0);noask=float(m.get('no_ask_dollars') or 0)
-                    if 0<ask<1: st.metric('Illustrative YES net expectation',f'${q-ask-fee:+.3f}')
-                    if 0<noask<1: st.metric('Illustrative NO net expectation',f'${1-q-noask-fee:+.3f}')
-                    st.caption('Per $1 payout; user-entered fee assumption, no fills or verified settlement. Not a trading signal.')
-            else: st.info('No unambiguous target; enter a manual target for a proxy estimate.')
-        except Exception as e: st.warning(f'Kalshi comparison unavailable: {e}')
-        with sqlite3.connect('predictions_v4.db') as db:
+        with sqlite3.connect(os.getenv('PREDICTION_DB','predictions_v4.db')) as db:
             db.execute('CREATE TABLE IF NOT EXISTS forecasts (time TEXT PRIMARY KEY, price REAL, probability REAL, actual INTEGER)')
             for t,row in d.dropna(subset=['close']).iterrows():
                 prev=t-pd.Timedelta(minutes=15);db.execute('UPDATE forecasts SET actual=CASE WHEN ?>price THEN 1 ELSE 0 END WHERE time=? AND actual IS NULL',(float(row.close),prev.isoformat()))
             if fresh: db.execute('INSERT OR IGNORE INTO forecasts VALUES (?,?,?,NULL)',(d.index[-1].isoformat(),float(d.close.iloc[-1]),p))
+            db.execute('CREATE TABLE IF NOT EXISTS target_forecasts (ticker TEXT PRIMARY KEY, recorded TEXT, close_time TEXT, strike REAL, spot REAL, probability REAL, actual INTEGER)')
+            if ticker and q is not None:
+                db.execute('INSERT OR IGNORE INTO target_forecasts VALUES (?,?,?,?,?,?,NULL)',(ticker,now.isoformat(),end.isoformat(),strike,price,q))
+            pending=db.execute('SELECT ticker,close_time FROM target_forecasts WHERE actual IS NULL').fetchall()
+            for symbol, close_time in pending[:20]:
+                if pd.Timestamp(close_time)>now: continue
+                try:
+                    m=get_json('https://api.elections.kalshi.com/trade-api/v2/markets/'+symbol).get('market',{})
+                    if m.get('result') in ('yes','no') and m.get('status') in ('finalized','settled'):
+                        db.execute('UPDATE target_forecasts SET actual=? WHERE ticker=?',(int(m['result']=='yes'),symbol))
+                except Exception: pass
+            contracts=pd.read_sql_query('SELECT * FROM target_forecasts ORDER BY recorded DESC',db)
             logs=pd.read_sql_query('SELECT * FROM forecasts ORDER BY time DESC',db)
+        st.subheader('Kalshi contract history');st.dataframe(contracts,hide_index=True);st.download_button('Export contract history',contracts.to_csv(index=False),'kalshi_predictions.csv');
         st.subheader('Paper prediction history'); settled=logs.dropna(subset=['actual']);st.metric('Recorded directional accuracy',f'{((settled.probability>=.5)==settled.actual).mean():.1%}' if len(settled) else 'Pending');st.caption(f'{len(settled)} resolved forecasts; Coinbase outcomes only. No simulated contract fills.');st.dataframe(logs,hide_index=True);st.download_button('Export history',logs.to_csv(index=False),'predictions.csv');st.caption('Local SQLite survives browser reloads but cloud storage may reset on redeployment. Predictions are recorded only while app runs.')
+        if len(settled):
+            grouped=settled.assign(confidence=np.maximum(settled.probability,1-settled.probability),correct=(settled.probability>=.5)==settled.actual)
+            grouped['band']=pd.cut(grouped.confidence,[.499,.55,.65,1.01],right=False,labels=['Weak','Moderate','Strong'])
+            st.dataframe(grouped.groupby('band',observed=True).correct.agg(['count','mean']),use_container_width=True)
+            st.metric('Recorded Brier score',f'{np.mean((settled.probability-settled.actual)**2):.4f}')
     except Exception as e: st.error(f'Live dashboard unavailable: {e}')
 live()
 
+with st.expander("Historical model testing",expanded=False):
+    st.dataframe(scores,hide_index=True);st.caption(f'Majority baseline: {baseline:.1%}. Walk-forward test; one-row purge. Models are not calibrated.')
+    if True:
+        st.caption(f'Past-only frequency baseline Brier: {base_brier:.4f}. Lower is better. Reliability is diagnostic, not fitted calibration.')
+        fig=go.Figure()
+        fig.add_scatter(x=[0,1],y=[0,1],name='Ideal',mode='lines')
+        for name,g in reliability.groupby('Model'): fig.add_scatter(x=g.Forecast,y=g.Observed,name=name,mode='lines+markers')
+        fig.update_layout(xaxis_title='Forecast probability',yaxis_title='Observed frequency',height=350)
+        st.plotly_chart(fig,use_container_width=True)
