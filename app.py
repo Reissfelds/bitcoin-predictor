@@ -2,6 +2,8 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import requests, os, sqlite3
+from sklearn.calibration import calibration_curve
+from scipy.stats import norm
 import plotly.graph_objects as go
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier
@@ -9,13 +11,13 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import brier_score_loss
 from concurrent.futures import ThreadPoolExecutor
-st.set_page_config(page_title='Bitcoin Predictor V3',layout='wide')
-st.title('₿ Bitcoin Predictor V3')
+st.set_page_config(page_title='Bitcoin Predictor V4',layout='wide')
+st.title('₿ Bitcoin Predictor V4')
 st.caption('Experimental forecasts • Coinbase BTC/USD • UTC • Paper testing only')
 URL='https://api.exchange.coinbase.com/products/BTC-USD'
 @st.cache_data(ttl=900)
-def history(days):
-    end=pd.Timestamp.now(tz='UTC').floor('15min')
+def history(days, boundary):
+    end=boundary
     def chunk(i):
         stop=end-pd.Timedelta(minutes=15*288*i)
         start=stop-pd.Timedelta(minutes=15*288)
@@ -32,18 +34,31 @@ def train(d):
     x=features(d);future=d.close.shift(-1);valid=x.notna().all(axis=1)&future.notna()&d.close.notna();X=x[valid];y=(future>d.close)[valid].astype(int)
     if len(X)<200: raise ValueError('Not enough historical data')
     def models(): return {'Logistic':make_pipeline(StandardScaler(),LogisticRegression(max_iter=500)), 'Random forest':RandomForestClassifier(n_estimators=100,max_depth=5,min_samples_leaf=20,random_state=42,n_jobs=1),'Gradient boosting':HistGradientBoostingClassifier(max_iter=80,max_leaf_nodes=7,random_state=42)}
-    records=[]; predictions=[]
+    records=[]; predictions=[]; reliability=[]; baseline_probs=[]
+    for a,b in zip([.5,.6,.7,.8,.9],[.6,.7,.8,.9,1.]):
+        start=int(len(X)*a);stop=int(len(X)*b);baseline_probs.extend([float(y.iloc[:start-1].mean())]*(stop-start))
     for name in models():
         probs=[];actual=[]
         for a,b in zip([.5,.6,.7,.8,.9],[.6,.7,.8,.9,1.]):
             start=int(len(X)*a);stop=int(len(X)*b);m=models()[name];m.fit(X.iloc[:start-1],y.iloc[:start-1]);p=m.predict_proba(X.iloc[start:stop])[:,1];probs.extend(p);actual.extend(y.iloc[start:stop])
-        p=np.array(probs);a=np.array(actual);records.append({'Model':name,'Accuracy':float(np.mean((p>=.5)==a)),'Brier':brier_score_loss(a,p),'Tests':len(a)});m=models()[name];m.fit(X,y);predictions.append(float(m.predict_proba(x.iloc[[-1]])[0,1]))
-    return pd.DataFrame(records),predictions,float(max(np.mean(a),1-np.mean(a)))
+        p=np.array(probs);a=np.array(actual);records.append({'Model':name,'Accuracy':float(np.mean((p>=.5)==a)),'Brier':brier_score_loss(a,p),'Tests':len(a)});reliability.extend({"Model":name,"Forecast":float(q),"Observed":float(f)} for f,q in zip(*calibration_curve(a,p,n_bins=8,strategy="quantile")));m=models()[name];m.fit(X,y);predictions.append(float(m.predict_proba(x.iloc[[-1]])[0,1]))
+    return pd.DataFrame(records),predictions,float(max(np.mean(a),1-np.mean(a))),pd.DataFrame(reliability),brier_score_loss(a,baseline_probs)
 days=st.selectbox('Historical training days',[30,60,90]);target=st.number_input('Manual market target (0 = interval open)',min_value=0.,value=0.)
 try:
-    with st.spinner('Loading historical candles and testing models…'): d=history(days);scores,probs,baseline=train(d)
+    with st.spinner('Loading historical candles and testing models…'): d=history(days,pd.Timestamp.now(tz='UTC').floor('15min'));scores,probs,baseline,reliability,base_brier=train(d)
 except Exception as e: st.error(f'Historical data/model unavailable: {e}');st.stop()
 st.dataframe(scores,hide_index=True);st.caption(f'Majority baseline: {baseline:.1%}. Walk-forward test; one-row purge. Models are not calibrated.')
+with st.expander('Historical probability reliability'):
+    st.caption(f'Past-only frequency baseline Brier: {base_brier:.4f}. Lower is better. Reliability is diagnostic, not fitted calibration.')
+    fig=go.Figure()
+    fig.add_scatter(x=[0,1],y=[0,1],name='Ideal',mode='lines')
+    for name,g in reliability.groupby('Model'): fig.add_scatter(x=g.Forecast,y=g.Observed,name=name,mode='lines+markers')
+    fig.update_layout(xaxis_title='Forecast probability',yaxis_title='Observed frequency',height=350)
+    st.plotly_chart(fig,use_container_width=True)
+fee=st.number_input('Hypothetical total fee per contract ($)',min_value=0.,max_value=1.,value=.02,step=.01)
+@st.cache_data(ttl=15)
+def get_json(url,params=None):
+    r=requests.get(url,params=params,timeout=8);r.raise_for_status();return r.json()
 @st.fragment(run_every=15)
 def live():
     try:
@@ -52,23 +67,51 @@ def live():
         if (now-stamp).total_seconds()>120: st.warning('Stale quote');return
         p=float(np.mean(probs));st.metric('Next full candle up estimate',f'{p:.1%}');st.caption('Forecast is from last closed 15-minute candle, not a rolling 15-minute forecast.')
         fresh=d.index[-1]==now.floor('15min')-pd.Timedelta(minutes=15)
-        if not fresh: st.warning('Historical model is stale; reload to update.');
-        st.info('NO VALIDATED SIGNAL — experimental model; paper testing only')
+        if not fresh: st.warning('Historical model is stale; refreshing historical data.');st.rerun()
+        st.caption('Model agreement: '+str(sum(q>=.5 for q in probs))+'/3 models estimate up.');st.info('NO VALIDATED SIGNAL — experimental model; paper testing only')
         fig=go.Figure(go.Candlestick(x=d.index[-96:],open=d.open.tail(96),high=d.high.tail(96),low=d.low.tail(96),close=d.close.tail(96)));fig.update_layout(xaxis_rangeslider_visible=False,height=380);st.plotly_chart(fig,use_container_width=True)
         st.metric('Support (4h low)',f'${d.low.tail(16).min():,.2f}');st.metric('Resistance (4h high)',f'${d.high.tail(16).max():,.2f}');st.metric('15m realized volatility',f'{np.log(d.close).diff().tail(16).std():.2%}')
+        st.subheader('Market microstructure')
         try:
-            rr=requests.get(URL+'/trades',params={'limit':100},timeout=10);rr.raise_for_status();tr=pd.DataFrame(rr.json());size=tr['size'].astype(float);buy=size[tr.side=='sell'].sum()/size.sum();st.metric('Aggressor buy share (recent trades)',f'{buy:.1%}');st.caption('Coinbase trade side is maker side; sample is not a fixed time window.')
+            book=get_json(URL+'/book',{'level':2}); bids=np.array([[float(x[0]),float(x[1])] for x in book['bids']]); asks=np.array([[float(x[0]),float(x[1])] for x in book['asks']]); mid=(bids[0,0]+asks[0,0])/2
+            b=bids[bids[:,0]>=mid*.999,1].sum(); a=asks[asks[:,0]<=mid*1.001,1].sum()
+            st.metric('Bid liquidity share within 10 bps',f'{b/(a+b):.1%}' if a+b else 'Unavailable');st.metric('Spread (bps)',f'{(asks[0,0]-bids[0,0])/mid*10000:.2f}')
+        except Exception as e: st.warning(f'Order book unavailable: {e}')
+        try:
+            tr=pd.DataFrame(get_json(URL+'/trades',{'limit':1000}));tr['time']=pd.to_datetime(tr.time,utc=True,format='mixed');tr['size']=tr['size'].astype(float)
+            for window in [30,60,300]:
+                g=tr[tr.time>=now-pd.Timedelta(seconds=window)]; complete=tr.time.min()<=now-pd.Timedelta(seconds=window)
+                st.metric(f'{window}s aggressor buy share',f'{g.loc[g.side=="sell","size"].sum()/g["size"].sum():.1%}' if complete and g['size'].sum()>0 else 'Insufficient coverage')
+            st.caption('Maker side inverted; incomplete windows are suppressed.')
         except Exception as e: st.warning(f'Trade flow unavailable: {e}')
-        if target>0: st.metric('Distance from manual target',f'${price-target:,.2f}')
         try:
-            rr=requests.get('https://api.elections.kalshi.com/trade-api/v2/markets',params={'series_ticker':'KXBTC15M','status':'open','limit':20},timeout=10);rr.raise_for_status();markets=rr.json().get('markets',[]);st.subheader('Kalshi market quotes');st.dataframe(pd.DataFrame(markets).reindex(columns=['ticker','title','close_time','yes_bid_dollars','yes_ask_dollars','floor_strike']),hide_index=True);st.caption('Quotes only; Coinbase is not the settlement feed.')
-        except Exception as e: st.warning(f'Kalshi feed unavailable: {e}')
-        with sqlite3.connect('predictions.db') as db:
+            k=get_json('https://api.kraken.com/0/public/Ticker',{'pair':'XBTUSD'});kp=float(next(iter(k['result'].values()))['c'][0]);st.metric('Kraken last price',f'${kp:,.2f}',f'{(kp/price-1)*10000:.1f} bps vs Coinbase');st.caption('Asynchronous last trades, not executable arbitrage quotes.')
+        except Exception as e: st.warning(f'Kraken unavailable: {e}')
+        ret=np.log(d.close).diff();vol=ret.rolling(16).std();trend=abs(np.log(d.close.iloc[-1]/d.close.iloc[-17]));threshold=vol.iloc[-1]*4
+        st.metric('Market regime','High volatility' if vol.iloc[-1]>vol.quantile(.8) else ('Trending' if trend>threshold else 'Sideways'));st.caption('Heuristic regime and live microstructure are diagnostic only; not trained model inputs.')
+        st.subheader('Kalshi market comparison')
+        try:
+            markets=get_json('https://api.elections.kalshi.com/trade-api/v2/markets',{'series_ticker':'KXBTC15M','status':'open','limit':20}).get('markets',[])
+            st.dataframe(pd.DataFrame(markets).reindex(columns=['ticker','title','close_time','yes_bid_dollars','yes_ask_dollars','floor_strike']),hide_index=True)
+            active=[m for m in markets if abs((pd.Timestamp(m['close_time'])-end).total_seconds())<2]
+            strike=target if target>0 else float(active[0].get('floor_strike') or 0) if len(active)==1 else 0
+            if strike>0 and seconds>0 and vol.iloc[-1]>0:
+                q=float(norm.sf(np.log(strike/price)/(vol.iloc[-1]*np.sqrt(seconds/900))))
+                st.metric('Illustrative finish above target',f'{q:.1%}');st.caption(f'Target ${strike:,.2f}; zero-drift normal model, Coinbase proxy, not calibrated or settlement verified.')
+                if len(active)==1 and target==0:
+                    m=active[0];ask=float(m.get('yes_ask_dollars') or 0);noask=float(m.get('no_ask_dollars') or 0)
+                    if 0<ask<1: st.metric('Illustrative YES net expectation',f'${q-ask-fee:+.3f}')
+                    if 0<noask<1: st.metric('Illustrative NO net expectation',f'${1-q-noask-fee:+.3f}')
+                    st.caption('Per $1 payout; user-entered fee assumption, no fills or verified settlement. Not a trading signal.')
+            else: st.info('No unambiguous target; enter a manual target for a proxy estimate.')
+        except Exception as e: st.warning(f'Kalshi comparison unavailable: {e}')
+        with sqlite3.connect('predictions_v4.db') as db:
             db.execute('CREATE TABLE IF NOT EXISTS forecasts (time TEXT PRIMARY KEY, price REAL, probability REAL, actual INTEGER)')
             for t,row in d.dropna(subset=['close']).iterrows():
                 prev=t-pd.Timedelta(minutes=15);db.execute('UPDATE forecasts SET actual=CASE WHEN ?>price THEN 1 ELSE 0 END WHERE time=? AND actual IS NULL',(float(row.close),prev.isoformat()))
             if fresh: db.execute('INSERT OR IGNORE INTO forecasts VALUES (?,?,?,NULL)',(d.index[-1].isoformat(),float(d.close.iloc[-1]),p))
             logs=pd.read_sql_query('SELECT * FROM forecasts ORDER BY time DESC',db)
-        st.subheader('Paper prediction history');st.dataframe(logs,hide_index=True);st.download_button('Export history',logs.to_csv(index=False),'predictions.csv');st.caption('Local SQLite survives browser reloads but cloud storage may reset on redeployment. Predictions are recorded only while app runs.')
+        st.subheader('Paper prediction history'); settled=logs.dropna(subset=['actual']);st.metric('Recorded directional accuracy',f'{((settled.probability>=.5)==settled.actual).mean():.1%}' if len(settled) else 'Pending');st.caption(f'{len(settled)} resolved forecasts; Coinbase outcomes only. No simulated contract fills.');st.dataframe(logs,hide_index=True);st.download_button('Export history',logs.to_csv(index=False),'predictions.csv');st.caption('Local SQLite survives browser reloads but cloud storage may reset on redeployment. Predictions are recorded only while app runs.')
     except Exception as e: st.error(f'Live dashboard unavailable: {e}')
 live()
+
