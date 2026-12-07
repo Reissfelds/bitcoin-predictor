@@ -5,3 +5,5 @@ requests
 plotly
 scikit-learn
 scipy
+
+psycopg[binary]>=3.2,<4
