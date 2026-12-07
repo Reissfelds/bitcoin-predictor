@@ -10,6 +10,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier
 from sklearn.metrics import brier_score_loss, log_loss
 from worker import features, history
+from v8_candles import candle_features
 
 def candidates():
     models = {
@@ -34,8 +35,13 @@ def market_features(d):
     x["close_location"]=(d.close-d.low)/(d.high-d.low)
     return x.replace([np.inf,-np.inf],np.nan)
 
-def evaluate(d):
+def evaluate(d, include_candles=True):
     x=market_features(d)
+    candle_x=candle_features(d)
+    # Identical eligible timestamps for baseline and augmented runs.
+    eligible=candle_x.notna().all(axis=1)
+    if include_candles: x=x.join(candle_x)
+    x=x.where(eligible,axis=0)
     future=d.close.shift(-1)
     valid=x.notna().all(axis=1)&future.notna()&d.close.notna()
     X=x.loc[valid]; y=(future>d.close).loc[valid].astype(int)
@@ -64,6 +70,7 @@ def evaluate(d):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
+    parser.add_argument("--no-candles",action="store_true",help="Matched-sample feature ablation")
     parser.add_argument("--days",type=int,default=90)
     parser.add_argument("--csv",help="Optional OHLCV CSV with time in UTC ISO format")
     parser.add_argument("--output",default="v8_directional_predictions.csv")
@@ -77,6 +84,6 @@ if __name__=="__main__":
         d=d.loc[d.index<boundary].asfreq("15min")
     else:
         d=history(args.days,boundary)
-    predictions,scores=evaluate(d)
+    predictions,scores=evaluate(d,include_candles=not args.no_candles)
     predictions.to_csv(args.output,index=False)
     print(json.dumps(scores,indent=2))
