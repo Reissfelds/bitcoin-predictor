@@ -11,8 +11,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import brier_score_loss
 from concurrent.futures import ThreadPoolExecutor
-st.set_page_config(page_title='Bitcoin Predictor V5.1 Cloud',layout='wide')
-st.title('₿ Bitcoin Predictor V5.1 Cloud')
+st.set_page_config(page_title='Bitcoin Predictor V6 Intelligent Signal Engine',layout='wide')
+st.title('₿ Bitcoin Predictor V6 Intelligent Signal Engine')
 st.caption('Experimental forecasts • Coinbase BTC/USD • UTC • Paper testing only')
 URL='https://api.exchange.coinbase.com/products/BTC-USD'
 @st.cache_data(ttl=900)
@@ -43,6 +43,28 @@ def train(d):
             start=int(len(X)*a);stop=int(len(X)*b);m=models()[name];m.fit(X.iloc[:start-1],y.iloc[:start-1]);p=m.predict_proba(X.iloc[start:stop])[:,1];probs.extend(p);actual.extend(y.iloc[start:stop])
         p=np.array(probs);a=np.array(actual);records.append({'Model':name,'Accuracy':float(np.mean((p>=.5)==a)),'Brier':brier_score_loss(a,p),'Tests':len(a)});reliability.extend({"Model":name,"Forecast":float(q),"Observed":float(f)} for f,q in zip(*calibration_curve(a,p,n_bins=8,strategy="quantile")));m=models()[name];m.fit(X,y);predictions.append(float(m.predict_proba(x.iloc[[-1]])[0,1]))
     return pd.DataFrame(records),predictions,float(max(np.mean(a),1-np.mean(a))),pd.DataFrame(reliability),brier_score_loss(a,baseline_probs)
+@st.fragment(run_every=5)
+def cloud_signal():
+    import psycopg
+    url=os.getenv('CLOUD_DATABASE_URL')
+    if not url:
+        try: url=st.secrets.get('CLOUD_DATABASE_URL')
+        except Exception: pass
+    if not url: st.warning('Connect CLOUD_DATABASE_URL to view V6 signals');return
+    try:
+        with psycopg.connect(url,connect_timeout=5) as db:
+            cur=db.execute('SELECT * FROM v6_signals ORDER BY recorded DESC LIMIT 1'); row=cur.fetchone()
+            if not row: st.info('Waiting for worker');return
+            r=dict(zip([c.name for c in cur.description],row))
+            now=pd.Timestamp.now(tz='UTC'); fresh=(now-pd.Timestamp(r['recorded'])).total_seconds()<40 and r['close_time'] is not None and now<pd.Timestamp(r['close_time'])
+            color=r['signal'] if fresh else 'YELLOW'; label={'GREEN':'🟢 STRONG UP','RED':'🔴 STRONG DOWN','YELLOW':'🟡 WAIT — NO TRADE'}[color]
+            st.markdown('### '+label);st.caption(r['reason'] if fresh else 'Stale or expired worker snapshot')
+            a,b,c=st.columns(3);a.metric('BTC snapshot',f"${r['spot']:,.2f}" if r['spot'] is not None else '—');b.metric('Kalshi target',f"${r['strike']:,.2f}" if r['strike'] is not None else '—');c.metric('Time remaining',f"{max(0,int((pd.Timestamp(r['close_time'])-now).total_seconds()))}s" if r['close_time'] else '—')
+            if fresh and r['probability'] is not None: st.metric('Above target estimate (uncalibrated)',f"{r['probability']:.1%}")
+            st.caption('Paper research only • snapshots every 30 seconds or on signal change • not a live executable quote')
+    except Exception: st.warning('V6 worker signal unavailable; wait for deployment or check database connection.')
+cloud_signal()
+
 days=st.sidebar.selectbox('Historical training days',[30,60,90],index=2);target=st.sidebar.number_input('Manual market target (0 = interval open)',min_value=0.,value=0.)
 try:
     with st.spinner('Loading historical candles and testing models…'): d=history(days,pd.Timestamp.now(tz='UTC').floor('15min'));scores,probs,baseline,reliability,base_brier=train(d)
@@ -163,3 +185,17 @@ with st.expander('Cloud prediction history', expanded=True):
                         st.metric(label+' accuracy',f'{((settled.probability>=.5)==settled.actual).mean():.1%}'); st.metric(label+' Brier',f'{np.mean((settled.probability-settled.actual)**2):.4f}')
                     st.dataframe(data,hide_index=True); st.download_button('Export '+label,data.to_csv(index=False),table+'.csv')
         except Exception: st.warning('Cloud history unavailable. Check secret and worker initialization.')
+
+with st.expander('V6 signal research and paper results'):
+    try:
+        if url:
+            with psycopg.connect(url,connect_timeout=5) as db:
+                cur=db.execute("SELECT DISTINCT ON (s.ticker) s.*, c.actual FROM v6_signals s LEFT JOIN cloud_contracts c ON c.ticker=s.ticker WHERE s.ticker IS NOT NULL AND s.signal IN ('GREEN','RED') AND s.ask IS NOT NULL AND s.recorded<s.close_time ORDER BY s.ticker,s.recorded,s.id")
+                df=pd.DataFrame(cur.fetchall(),columns=[c.name for c in cur.description]); resolved=df.dropna(subset=['actual'])
+                if len(resolved):
+                    resolved=resolved.copy();resolved['correct']=(resolved.signal=='GREEN')==resolved.actual.astype(bool);resolved['paper_pnl']=resolved.correct.astype(float)-resolved.ask-resolved.fee
+                    st.dataframe(resolved.groupby('signal').agg(count=('correct','size'),accuracy=('correct','mean'),paper_pnl=('paper_pnl','sum')))
+                st.caption('First qualifying signal per contract; hypothetical ask fill, fixed $0.02 fee, no slippage or actual orders.')
+                st.dataframe(df,hide_index=True);st.download_button('Export V6 paper signals',df.to_csv(index=False),'v6_paper.csv')
+                cur=db.execute('SELECT * FROM v6_signals ORDER BY recorded DESC LIMIT 2000'); hist=pd.DataFrame(cur.fetchall(),columns=[c.name for c in cur.description]);st.dataframe(hist,hide_index=True);st.download_button('Export signal snapshots',hist.to_csv(index=False),'v6_signals.csv')
+    except Exception: st.info('V6 research history not available yet.')
