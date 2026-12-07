@@ -11,16 +11,48 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import brier_score_loss
 from concurrent.futures import ThreadPoolExecutor
 URL='https://api.exchange.coinbase.com/products/BTC-USD'
+_history_cache = {}
 def history(days, boundary):
+    import time, logging
     end=boundary
-    def chunk(i):
-        stop=end-pd.Timedelta(minutes=15*288*i)
-        start=stop-pd.Timedelta(minutes=15*288)
-        r=requests.get(URL+'/candles',params={'granularity':900,'start':start.isoformat(),'end':stop.isoformat()},timeout=20);r.raise_for_status();return r.json()
-    with ThreadPoolExecutor(max_workers=2) as pool: rows=sum(pool.map(chunk,range((days+2)//3)),[])
-    d=pd.DataFrame(rows,columns=['time','low','high','open','close','volume']).drop_duplicates('time').sort_values('time')
-    d.index=pd.to_datetime(d.pop('time'),unit='s',utc=True)
-    return d[d.index<end].asfreq('15min')
+    start=end-pd.Timedelta(days=days)
+    step=pd.Timedelta(minutes=15)
+    wanted=pd.date_range(start,end-step,freq=step)
+    for t in list(_history_cache):
+        if t<start or t>=end: del _history_cache[t]
+    missing=[t for t in wanted if t not in _history_cache]
+    while missing:
+        first=missing[0]
+        stop=min(first+288*step,end)
+        for attempt in range(7):
+            time.sleep(1.5)
+            try:
+                r=requests.get(URL+'/candles',params={'granularity':900,'start':first.isoformat(),'end':stop.isoformat()},timeout=25)
+                if r.status_code==429 or r.status_code>=500:
+                    try: delay=float(r.headers.get('Retry-After','0'))
+                    except ValueError: delay=0
+                    if attempt==6: r.raise_for_status()
+                    delay=max(delay,min(120,5*2**attempt))
+                    logging.warning('V8 Coinbase HTTP %s; waiting %.0fs',r.status_code,delay)
+                    time.sleep(delay)
+                    continue
+                r.raise_for_status()
+                rows=r.json()
+                if not isinstance(rows,list): raise ValueError('Invalid candle response')
+                for row in rows:
+                    if isinstance(row,list) and len(row)==6:
+                        t=pd.to_datetime(row[0],unit='s',utc=True)
+                        if start<=t<end: _history_cache[t]=row[1:]
+                break
+            except (requests.Timeout,requests.ConnectionError):
+                if attempt==6: raise
+                time.sleep(min(120,5*2**attempt))
+        missing=[t for t in missing if t>=stop]
+        logging.info('V8 historical candles cached: %s / %s',len(_history_cache),len(wanted))
+    d=pd.DataFrame.from_dict(_history_cache,orient='index',columns=['low','high','open','close','volume']).reindex(wanted)
+    if d.close.notna().mean()<.95 or pd.isna(d.close.iloc[-1]):
+        raise RuntimeError('Historical candle coverage insufficient')
+    return d
 def features(d):
     c=d.close;r=np.log(c).diff();delta=c.diff();g=delta.clip(lower=0).ewm(alpha=1/14).mean();l=(-delta.clip(upper=0)).ewm(alpha=1/14).mean()
     return pd.DataFrame({'r1':r,'r4':np.log(c/c.shift(4)),'r12':np.log(c/c.shift(12)),'ema':c.ewm(span=8).mean()/c.ewm(span=24).mean()-1,'rsi':100-100/(1+g/l),'vol':r.rolling(16).std(),'volume':d.volume/d.volume.rolling(16).mean(),'range':(d.high-d.low)/c},index=d.index).replace([np.inf,-np.inf],np.nan)
