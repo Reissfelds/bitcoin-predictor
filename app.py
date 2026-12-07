@@ -11,8 +11,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import brier_score_loss
 from concurrent.futures import ThreadPoolExecutor
-st.set_page_config(page_title='Bitcoin Predictor V5',layout='wide')
-st.title('₿ Bitcoin Predictor V5')
+st.set_page_config(page_title='Bitcoin Predictor V5.1 Cloud',layout='wide')
+st.title('₿ Bitcoin Predictor V5.1 Cloud')
 st.caption('Experimental forecasts • Coinbase BTC/USD • UTC • Paper testing only')
 URL='https://api.exchange.coinbase.com/products/BTC-USD'
 @st.cache_data(ttl=900)
@@ -144,3 +144,22 @@ with st.expander("Historical model testing",expanded=False):
         for name,g in reliability.groupby('Model'): fig.add_scatter(x=g.Forecast,y=g.Observed,name=name,mode='lines+markers')
         fig.update_layout(xaxis_title='Forecast probability',yaxis_title='Observed frequency',height=350)
         st.plotly_chart(fig,use_container_width=True)
+
+with st.expander('Cloud prediction history', expanded=True):
+    import psycopg
+    url=os.getenv('CLOUD_DATABASE_URL')
+    if not url:
+        try: url=st.secrets.get('CLOUD_DATABASE_URL')
+        except Exception: pass
+    if not url: st.info('Cloud history not connected. Local V5 history remains above.')
+    else:
+        try:
+            with psycopg.connect(url,connect_timeout=10) as db:
+                for table,label in [('cloud_forecasts','Cloud directional'),('cloud_contracts','Cloud Kalshi')]:
+                    cur=db.execute(f'SELECT * FROM {table} ORDER BY recorded DESC LIMIT 10000')
+                    data=pd.DataFrame(cur.fetchall(),columns=[c.name for c in cur.description]); settled=data.dropna(subset=['actual'])
+                    st.subheader(label); st.caption(f'{len(settled)} resolved records (latest 10,000)')
+                    if len(settled):
+                        st.metric(label+' accuracy',f'{((settled.probability>=.5)==settled.actual).mean():.1%}'); st.metric(label+' Brier',f'{np.mean((settled.probability-settled.actual)**2):.4f}')
+                    st.dataframe(data,hide_index=True); st.download_button('Export '+label,data.to_csv(index=False),table+'.csv')
+        except Exception: st.warning('Cloud history unavailable. Check secret and worker initialization.')
