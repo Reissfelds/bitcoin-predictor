@@ -4,3 +4,5 @@ body{background:#080a0d;color:#f5f7fa}.panel,.tiles section{background:#11151b;b
 
 /* V7.2 black chart canvas */
 .panel svg{background:#000;border-radius:5px;display:block}
+
+.trading .chart-toolbar{display:flex;justify-content:space-between;gap:2px;margin:8px 0}.chart-toolbar button{min-width:0;flex:1;padding:7px 2px;border-radius:4px;background:#191e25}.chart-toolbar .selected{background:#322517}.ohlc{display:grid;grid-template-columns:repeat(2,1fr);gap:3px;color:#9aa8ba;font-size:11px;font-variant-numeric:tabular-nums}.ohlc b{color:#e5eaf0;font-weight:500}.interactive-canvas{height:clamp(260px,48dvh,500px);width:100%;background:#000;margin:7px 0;border-radius:5px;overflow:hidden}.trading small{line-height:1.5}
