@@ -81,6 +81,9 @@ def cycle(d,p,boundary):
     logging.info('Cycle complete: %s',m['ticker'])
 
 def main():
+    import threading, signals
+    state={}
+    threading.Thread(target=signals.run,args=(state,),daemon=True).start()
     boundary=None; d=None; p=None
     while True:
         try:
@@ -89,6 +92,8 @@ def main():
                 candidate=history(90,current)
                 if candidate.index[-1]!=current-pd.Timedelta(minutes=15) or not features(candidate).iloc[-1].notna().all(): raise ValueError('Latest closed candle unavailable')
                 _,probs,_,_,_=train(candidate); d=candidate; p=float(np.mean(probs)); boundary=current
+                v=np.log(d.close).diff().rolling(16).std()
+                state["latest"]=(boundary,float(v.iloc[-1]),bool(v.iloc[-1]>v.quantile(.8)))
             cycle(d,p,boundary)
         except Exception as e: logging.error('Cycle failed: %s',type(e).__name__)
         time.sleep(30)
