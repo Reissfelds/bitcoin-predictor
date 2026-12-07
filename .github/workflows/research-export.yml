@@ -1,0 +1,47 @@
+name: Export research data
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: research-data-export
+  cancel-in-progress: false
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: research-data
+      - name: Retrieve and validate public research data
+        env:
+          API_BASE: https://angelic-imagination-production-9165c8d5.up.railway.app
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          from pathlib import Path
+          from datetime import datetime, timezone
+          base = os.environ['API_BASE']
+          endpoints = {'health':'health','prediction':'prediction','accuracy':'accuracy','history':'history?limit=1000','kalshi':'kalshi?limit=1000','directional':'directional?limit=1000'}
+          out = {'exported_at':datetime.now(timezone.utc).isoformat(),'endpoints':{}}
+          for name, route in endpoints.items():
+              with urllib.request.urlopen(base+'/api/'+route,timeout=20) as r:
+                  data=json.load(r)
+              if data.get('research_only') is not True or data.get('error'):
+                  raise RuntimeError('Unexpected response: '+name)
+              out['endpoints'][name]=data
+          if out['endpoints']['health'].get('database')!='connected':
+              raise RuntimeError('Database unavailable')
+          Path('research').mkdir(exist_ok=True)
+          Path('research/latest.json').write_text(json.dumps(out,indent=2,allow_nan=False)+'\n')
+          PY
+      - name: Publish latest snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research/latest.json
+          git diff --cached --quiet || git commit -m "Update research snapshot [skip ci]"
+          git push origin HEAD:research-data
