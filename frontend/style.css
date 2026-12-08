@@ -6,3 +6,6 @@ body{background:#080a0d;color:#f5f7fa}.panel,.tiles section{background:#11151b;b
 .panel svg{background:#000;border-radius:5px;display:block}
 
 .trading .chart-toolbar{display:flex;justify-content:space-between;gap:2px;margin:8px 0}.chart-toolbar button{min-width:0;flex:1;padding:7px 2px;border-radius:4px;background:#191e25}.chart-toolbar .selected{background:#322517}.ohlc{display:grid;grid-template-columns:repeat(2,1fr);gap:3px;color:#9aa8ba;font-size:11px;font-variant-numeric:tabular-nums}.ohlc b{color:#e5eaf0;font-weight:500}.interactive-canvas{height:clamp(260px,48dvh,500px);width:100%;background:#000;margin:7px 0;border-radius:5px;overflow:hidden}.trading small{line-height:1.5}
+
+/* V7.6: isolate chart canvases below fixed navigation on mobile Safari */
+.trading{position:relative;z-index:0;isolation:isolate;overflow:hidden;min-width:0}.trading .interactive-canvas{position:relative;z-index:0;isolation:isolate;contain:layout paint;overflow:hidden}.trading .interactive-canvas canvas{max-width:100%}nav{z-index:1000;isolation:isolate;background:#0d1015;transform:translateZ(0)}main{padding-bottom:calc(76px + env(safe-area-inset-bottom,0px))}
