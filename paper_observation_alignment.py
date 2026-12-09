@@ -23,6 +23,24 @@ def align(db, worker, observation, received):
         return out
     if isinstance(origin,bool) or not isinstance(origin,(int,float)) or not math.isfinite(origin) or origin<0:
         return dict(out,status="invalid_origin")
+    # Normalize diagnostics only, using a recent bounded four-timestamp probe.
+    # Preserve original origin and require the entire uncertainty interval
+    # to precede receipt. Do not treat this as exchange clock verification.
+    if worker==WORKERS[0] and event=="ENTRY_EXIT_FORECAST":
+        probe=observation.get("clock_probe")
+        if probe is not None:
+            fields=("offset_ns","uncertainty_ns","age_ms")
+            if not isinstance(probe,dict) or any(type(probe.get(k)) is not int for k in fields):
+                return dict(out,status="invalid_clock_probe")
+            offset,uncertainty,age=(probe[k] for k in fields)
+            if not 0<=age<=15000 or not 0<=uncertainty<=10_000_000 or abs(offset)>50_000_000:
+                return dict(out,status="clock_probe_rejected",original_origin=origin)
+            adjusted=origin+offset/1e9
+            out.update(original_origin=origin,normalized_origin=adjusted,clock_offset_ms=offset/1e6,
+                       clock_uncertainty_ms=uncertainty/1e6,clock_probe_age_ms=age)
+            if adjusted+uncertainty/1e9>received:
+                return dict(out,status="clock_chronology_uncertain")
+            origin=adjusted
     if origin>received:
         return dict(out,status="future_origin",clock_lead_ms=round((origin-received)*1000),origin=origin,received=received)
     out["arrival_delay_ms"]=round((received-origin)*1000)
