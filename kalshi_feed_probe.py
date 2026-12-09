@@ -9,6 +9,9 @@ PATH="/trade-api/ws/v2"
 from decimal import Decimal
 from datetime import datetime
 from urllib.request import urlopen
+from urllib.error import HTTPError
+from collections import deque
+from kalshi_target_velocity import analyze
 
 def market_lookup():
     url="https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100"
@@ -70,6 +73,8 @@ async def run():
                 market=None
                 next_lookup=0
                 lookup_task=None
+                ticks=deque(maxlen=1000)
+                rate_limit_until=0
                 while True:
                     msg=json.loads(await asyncio.wait_for(ws.recv(),timeout=30))
                     typ=msg.get("type")
@@ -92,21 +97,43 @@ async def run():
                                 continue
                         except (KeyError,TypeError,ValueError,InvalidOperation,AttributeError):
                             continue
+                        now=time.time()
+                        ticks.append((source_ms/1000,str(price)))
+                        while ticks and ticks[0][0]<now-125:
+                            ticks.popleft()
+                        if market and market[2]<=now:
+                            market=None
+                            next_lookup=0
                         if lookup_task is not None and lookup_task.done():
                             try:
                                 market=lookup_task.result()
-                                if market:
+                                if market and market[2]>now:
                                     print(json.dumps({"event":"MARKET_TARGET","ticker":market[0],"target_usd":str(market[1]),"close_ts":market[2]}),flush=True)
+                                else:
+                                    market=None
+                            except HTTPError as exc:
+                                market=None
+                                if exc.code==429:
+                                    try:
+                                        delay=max(1,float(exc.headers.get("Retry-After","10")))
+                                    except ValueError:
+                                        delay=10
+                                    rate_limit_until=time.monotonic()+delay
+                                print("MARKET_LOOKUP_HTTP_ERROR",exc.code,flush=True)
                             except Exception as exc:
                                 market=None
                                 print("MARKET_LOOKUP_ERROR",type(exc).__name__,flush=True)
                             lookup_task=None
-                        if lookup_task is None and time.monotonic()>=next_lookup:
+                            next_lookup=time.monotonic()+1
+                        if market is None and lookup_task is None and time.monotonic()>=max(next_lookup,rate_limit_until):
                             lookup_task=asyncio.create_task(asyncio.to_thread(market_lookup))
-                            next_lookup=time.monotonic()+10
                         row={"event":"BRTI_PRICE","index":"BRTI","price_usd":str(price),"source_ts_ms":source_ms,"received_ts_ms":received_ms,"lag_ms":received_ms-source_ms}
-                        if market and 0<market[2]-source_ms/1000<=900 and market[2]>time.time():
+                        if market and 0<market[2]-source_ms/1000<=900 and market[2]>now:
                             row.update(ticker=market[0],target_usd=str(market[1]),close_ts=market[2],gap_usd=str(price-market[1]),seconds_remaining=market[2]-source_ms/1000)
+                            try:
+                                row["velocity_analysis"]=analyze(ticks,market[1],market[2],now)
+                            except (ValueError,ArithmeticError,TypeError):
+                                row["velocity_analysis"]={"ready":False,"reason":"invalid analysis input"}
                         print(json.dumps(row),flush=True)
         except Exception as e:
             status=getattr(getattr(e,"response",None),"status_code",None)
