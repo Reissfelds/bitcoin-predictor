@@ -4,6 +4,7 @@ Consumes explicit, externally supplied synthetic fill records, never orders.
 import json
 import sqlite3
 from math import isfinite
+from decimal import Decimal
 from paper_competition_ledger import Account
 
 WORKERS = ("kalshi-entry-exit-shadow", "v8-indicator-only-shadow",
@@ -74,6 +75,24 @@ class Replay:
     def snapshot(self):
         return {name: {"cash":str(a.cash), "positions":[{"ticker":k[0],"side":k[1],"qty":str(v)} for k,v in a.positions.items() if v], "journal":a.journal}
                 for name,a in self._accounts().items()}
+
+    def performance(self):
+        """Report closed-position P/L only; never assume missing marks are zero."""
+        report = {}
+        for name, account in self._accounts().items():
+            fills = len(account.journal)
+            open_positions = sum(1 for qty in account.positions.values() if qty)
+            net = account.cash - Decimal("250") if fills and not open_positions else None
+            report[name] = {
+                "starting_cash": "250",
+                "cash": str(account.cash),
+                "fills": fills,
+                "open_positions": open_positions,
+                "net_pnl": str(net) if net is not None else None,
+                "return_pct": str(net / Decimal("250") * 100) if net is not None else None,
+                "status": "no_fill_evidence" if not fills else "open_positions_unvalued" if open_positions else "closed_positions",
+            }
+        return report
 
     def close(self):
         self.db.close()
