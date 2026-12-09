@@ -23,4 +23,11 @@ class AlignmentTests(unittest.TestCase):
     def test_stale(self):
         self.assertEqual(align(self.db,WORKERS[4],dict(timestamp=119),122)["status"],"no_fresh_archived_quote")
     def test_invalid_origin(self):
-        self.assertEqual(align(self.db,WORKERS[4],dict(timestamp=121),120)["status"],"invalid_origin")
+        self.assertEqual(align(self.db,WORKERS[4],dict(timestamp=121),120)["status"],"future_origin")
+
+    def test_clock_lead(self):
+        r=align(self.db,WORKERS[0],dict(event="ENTRY_EXIT_FORECAST",origin=120.05),120)
+        self.assertEqual(r["status"],"future_origin")
+        self.assertEqual(r["clock_lead_ms"],50)
+    def test_diagnostic(self):
+        self.assertEqual(align(self.db,WORKERS[3],dict(event="TREND_INPUT_ERROR"),120)["status"],"diagnostic_only")
