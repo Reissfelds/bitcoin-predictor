@@ -13,6 +13,13 @@ async def run():
         print("CONFIG_ERROR",json.dumps({"key_id_present":bool(key_id),"private_key_present":bool(raw)}),flush=True)
         return
     raw=raw.replace("\\n","\n").replace("\r\n","\n")
+    # Recover PKCS#8 PEM pasted as a single line, without exposing its contents.
+    import re
+    import textwrap
+    match=re.fullmatch(r"-----BEGIN PRIVATE KEY-----\s*(.*?)\s*-----END PRIVATE KEY-----",raw,re.DOTALL)
+    if match:
+        body="".join(match.group(1).split())
+        raw="-----BEGIN PRIVATE KEY-----\n"+"\n".join(textwrap.wrap(body,64))+"\n-----END PRIVATE KEY-----\n"
     key=None
     for loader in (load_pem_private_key,load_ssh_private_key,load_der_private_key):
         try:
