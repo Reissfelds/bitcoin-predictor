@@ -1,7 +1,6 @@
 """Offline paper controller for recorded or synthetic research events.
 No networking, exchange orders, credentials or live execution.
 """
-import json
 from paper_execution_bridge import ExecutionBridge
 from paper_replay_coordinator import WORKERS
 
@@ -13,6 +12,8 @@ class PaperController:
         if not isinstance(event, dict):
             raise ValueError("invalid event")
         intent = event["intent"]
+        if not isinstance(intent, dict):
+            raise ValueError("invalid instruction object")
         if intent.get("worker") not in WORKERS:
             raise ValueError("unknown worker")
         if intent.get("action") == "wait":
