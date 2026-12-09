@@ -13,7 +13,8 @@ import kalshi_feed_probe as feed
 from paper_worker_publisher import Publisher
 
 VERSION = "v8-trend-fusion-v1"
-HORIZONS = tuple(range(1, 16))
+HORIZONS = (1, 5)
+last_diagnostic_slot = None
 LARGE_FILL_USD = 100_000
 FORECAST_STEP_S = 15
 CANDLE_HISTORY = 1200
@@ -195,7 +196,7 @@ def vote(ind):
 
 def predictions_for(m,indicators,flow,velocity):
     local=vote(indicators[m])
-    near=[vote(indicators[k]) for k in HORIZONS if abs(k-m)<=2]
+    near=[vote(indicators[k]) for k in HORIZONS]
     context=sum(near)/len(near)
     technical=local + context
     flow_vote=0
@@ -234,9 +235,19 @@ def score_pending(now_s,price):
             fraction_below=rec["below"]/rec["samples"] if rec["samples"] else None)
 
 def checkpoint(row,ticks):
-    global last_forecast_slot,last_sample_s,last_seen_source_ms
+    global last_forecast_slot,last_sample_s,last_seen_source_ms,last_diagnostic_slot
     source=row["source_ts_ms"]
-    if not -50<=row["decision_age_ms"]<=250 or (last_seen_source_ms is not None and source<=last_seen_source_ms):
+    def diagnostic(reason):
+        global last_diagnostic_slot
+        slot=int(time.time())//15
+        if slot!=last_diagnostic_slot:
+            last_diagnostic_slot=slot
+            emit("FUSION_INPUT_DIAGNOSTIC",reason=reason,source_ts_ms=source,decision_age_ms=row["decision_age_ms"],lag_ms=row.get("lag_ms"),price_usd=row.get("price_usd"))
+    if not -50<=row["decision_age_ms"]<=250:
+        diagnostic("decision_age")
+        return
+    if last_seen_source_ms is not None and source<=last_seen_source_ms:
+        diagnostic("duplicate_or_out_of_order")
         return
     last_seen_source_ms=source
     now=source/1000
@@ -246,11 +257,14 @@ def checkpoint(row,ticks):
         score_pending(sec,price)
         last_sample_s=sec
     ind=state["indicators"]
-    if len(ind)!=15 or not 0<=now-state["boundary"]<=90:
+    if set(ind)!=set(HORIZONS) or not 0<=now-state["boundary"]<=90:
+        diagnostic("indicators_not_ready_or_stale")
         return
     recent=[(t,float(p)) for t,p in ticks if now-60<=t<=now]
     if not recent or now-recent[0][0]<55:
+        diagnostic("price_history_warmup")
         return
+    diagnostic("ready")
     velocity=(price-recent[0][1])/max(1,now-recent[0][0])
     flow=flow_snapshot(now)
     slot=sec//FORECAST_STEP_S
