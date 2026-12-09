@@ -2,6 +2,7 @@
 import argparse
 import json
 from paper_controller import PaperController
+from paper_instruction_adapter import adapt
 
 def run(stream, path, session, start):
     if not session.startswith("replay-"):
@@ -18,6 +19,10 @@ def run(stream, path, session, start):
                     raise ValueError("explicit replay provenance required")
                 if not isinstance(event.get("intent"), dict):
                     raise ValueError("explicit paper instruction required")
+                intent = event['intent']
+                if intent.get('source', event['source']) != event['source']:
+                    raise ValueError('instruction provenance mismatch')
+                event['intent'] = adapt(intent.get('worker'), dict(intent, source=event['source']))
                 outcomes.append(controller.process(event))
             except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
                 outcomes.append({"status":"rejected","reason":str(exc)})
