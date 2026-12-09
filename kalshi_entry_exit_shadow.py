@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_CEILING
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 import kalshi_feed_probe as feed
+from paper_worker_publisher import Publisher
 
 VERSION="entry-exit-shadow-v1"
 HORIZONS=(1,2,3,4,5)
@@ -173,6 +174,7 @@ async def book_loop():
         await asyncio.sleep(.5)
 
 async def main():
+    feed.emit=Publisher("kalshi-entry-exit-shadow").wrap(feed.emit)
     if os.getenv("LIVE_TRADING","false").lower()!="false":
         raise RuntimeError("shadow only")
     original=feed.emit
