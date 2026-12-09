@@ -1,5 +1,5 @@
-"""Nonblocking private observation publisher; never submits orders."""
-import os, json, time
+"""Nonblocking observation publisher; never submits orders."""
+import os, json
 from queue import Queue, Full
 from threading import Thread
 from urllib.request import Request, urlopen
@@ -9,24 +9,22 @@ class Publisher:
         self.worker = worker
         self.url = os.getenv("PAPER_OBSERVE_URL", "")
         self.token = os.getenv("PAPER_TOKEN", "")
-        self.queue = Queue(maxsize=32)
-        self.last = 0
+        self.queue = Queue(maxsize=4096)
+        self.dropped = 0
         if self.url and self.token:
             Thread(target=self.run, daemon=True).start()
 
     def publish(self, row):
         if not self.url or not self.token:
             return
+        # Benchmark ticks remain excluded; preserve distinct research events.
         if row.get("event") == "BRTI_PRICE":
             return
-        now = time.monotonic()
-        if now - self.last < 1:
-            return
-        self.last = now
         try:
             self.queue.put_nowait(dict(row))
         except Full:
-            pass
+            self.dropped += 1
+            print(json.dumps({"event":"PAPER_OBSERVE_OVERFLOW","worker":self.worker,"dropped":self.dropped}),flush=True)
 
     def run(self):
         while True:
@@ -39,6 +37,8 @@ class Publisher:
                         raise RuntimeError("observation rejected")
             except Exception as exc:
                 print(json.dumps({"event":"PAPER_OBSERVE_ERROR","worker":self.worker,"kind":type(exc).__name__}),flush=True)
+            finally:
+                self.queue.task_done()
 
     def wrap(self, emit):
         def wrapped(row):
