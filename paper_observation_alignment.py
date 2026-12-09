@@ -1,0 +1,39 @@
+"""Read-only alignment of worker observations to archived exchange books."""
+import json
+import math
+from paper_replay_coordinator import WORKERS
+
+def align(db, worker, observation, received):
+    if worker not in WORKERS or not isinstance(observation,dict):
+        raise ValueError("invalid observation")
+    event=observation.get("event","snapshot")
+    out=dict(worker=worker,observation_event=event,execution_enabled=False,status="unsupported_observation")
+    if event=="ENTRY_EXIT_FORECAST" and worker==WORKERS[0]:
+        origin=observation.get("origin")
+    elif event in ("INDICATOR_DIRECTION_FORECAST","FUSION_DIRECTION_FORECAST"):
+        origin=observation.get("origin_ts")
+    elif event=="SHADOW_FORECAST":
+        raw=observation.get("source_ts_ms")
+        origin=raw/1000 if isinstance(raw,(int,float)) and not isinstance(raw,bool) else None
+    elif worker==WORKERS[4]:
+        origin=observation.get("timestamp")
+    else:
+        return out
+    if isinstance(origin,bool) or not isinstance(origin,(int,float)) or not math.isfinite(origin) or not 0<=origin<=received:
+        return dict(out,status="invalid_origin")
+    out["arrival_delay_ms"]=round((received-origin)*1000)
+    ticker=observation.get("ticker")
+    # Never associate a different explicit contract, or use a quote that
+    # was captured after the observation arrived.
+    sql="SELECT ticker,sequence,exchange_ms,captured_ms FROM market_book_history WHERE exchange_ms<=? AND exchange_ms>=? AND captured_ms<=?"
+    args=[int(received*1000),int(received*1000)-2000,int(received*1000)]
+    if ticker:
+        sql+=" AND ticker=?"
+        args.append(ticker)
+    row=db.execute(sql+" ORDER BY exchange_ms DESC,captured_ms DESC LIMIT 1",args).fetchone()
+    if row is None:
+        return dict(out,status="no_fresh_archived_quote")
+    t,seq,exchange,captured=row
+    return dict(out,status="aligned_explicit_contract" if ticker else "aligned_market_context_only",
+                ticker=t,sequence=seq,exchange_ms=exchange,captured_ms=captured,
+                quote_age_ms=round(received*1000-exchange))
