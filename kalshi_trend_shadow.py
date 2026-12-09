@@ -14,10 +14,13 @@ def get_trends():
     req=Request('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60',headers={'User-Agent':'Reissfelds-shadow-research'})
     with urlopen(req,timeout=8) as response:
         rows=json.load(response)
-    closes={int(r[0]):Decimal(str(r[4])) for r in rows if len(r)==6 and int(r[0])<boundary}
+    if not isinstance(rows, list):
+        raise ValueError('unexpected candle response format')
+    closes={int(r[0]):Decimal(str(r[4])) for r in rows if isinstance(r, list) and len(r)==6 and int(r[0])<boundary}
     last=boundary-60
-    if any(t not in closes for t in range(last-3600,last+1,60)):
-        raise ValueError('incomplete closed candle history')
+    missing=[t for t in range(last-3600,last+1,60) if t not in closes]
+    if missing:
+        raise ValueError(f'incomplete closed candle history: missing={len(missing)}, newest={max(closes, default=0)}, expected={last}')
     if any(not p.is_finite() or p<=0 for p in closes.values()):
         raise ValueError('invalid candle price')
     trends={str(w):float(closes[last]/closes[last-w*60]-1) for w in WINDOWS}
@@ -38,7 +41,8 @@ async def refresh():
             state['trend']=trends
             feed.emit({'event':'TREND_INPUT','boundary':trends['boundary'],'returns':trends['returns']})
         except Exception as e:
-            feed.emit({'event':'TREND_INPUT_ERROR','kind':type(e).__name__})
+            state.pop('trend',None)
+            feed.emit({'event':'TREND_INPUT_ERROR','kind':type(e).__name__,'detail':str(e) if isinstance(e, ValueError) else 'candle fetch failed'})
         try:
             state['v8']=await asyncio.to_thread(get_v8)
             feed.emit({'event':'TREND_V8_INPUT','inputs':state['v8']})
