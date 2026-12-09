@@ -4,6 +4,7 @@ from decimal import Decimal
 from urllib.request import urlopen, Request
 import psycopg
 import kalshi_feed_probe as feed
+from paper_worker_publisher import Publisher
 
 state={}
 HORIZONS=(600,300,180,60,30,15,5)
@@ -89,6 +90,7 @@ def checkpoint(row,ticks):
     feed.emit(record)
 
 async def main():
+    feed.emit=Publisher("kalshi-trend-shadow").wrap(feed.emit)
     feed.shadow_checkpoint=checkpoint
     feed.graph_shadow=lambda row: None
     asyncio.create_task(refresh())
