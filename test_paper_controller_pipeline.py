@@ -39,6 +39,14 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(stream([]),":memory:","readiness-only",1000)
     def test_wait_and_missing_instruction(self):
-        r=run(stream([{"source":"recorded_replay","intent":{"worker":WORKERS[0],"action":"wait"}},{"source":"recorded_replay","observation":{}}]),":memory:","replay-fixture",1000)
+        r=run(stream([{"source":"recorded_replay","intent":{"worker":WORKERS[0],"action":"wait","id":"wait-1"}},{"source":"recorded_replay","observation":{}}]),":memory:","replay-fixture",1000)
         self.assertEqual([x["status"] for x in r["outcomes"]],["wait","rejected"])
         self.assertTrue(all(a["fills"]==0 for a in r["accounts"].values()))
+
+    def test_adapter_enforced(self):
+        bad=fixture()
+        bad["intent"]["source"]="live"
+        invalid=fixture()
+        invalid["intent"]["id"]=""
+        r=run(stream([bad,invalid,fixture()]),":memory:","replay-adapter",1000)
+        self.assertEqual([x["status"] for x in r["outcomes"]],["rejected","rejected","filled"])
