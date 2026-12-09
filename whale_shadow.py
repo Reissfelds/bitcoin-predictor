@@ -5,6 +5,18 @@ import time
 from collections import deque
 from decimal import Decimal
 import websockets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+import os
+latest = {'fresh': False}
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != '/snapshot':
+            self.send_error(404); return
+        body = json.dumps(latest).encode()
+        self.send_response(200); self.send_header('Content-Type','application/json'); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *args): pass
+
 
 WINDOWS = (1, 60, 300, 900)
 THRESHOLDS = (100000, 500000, 1000000, 5000000)
@@ -55,6 +67,7 @@ class Flow:
         return result
 
 async def run():
+    global latest
     while True:
         flow = Flow()
         try:
@@ -76,13 +89,16 @@ async def run():
                             raise RuntimeError("possible missing trade")
                     now = time.monotonic()
                     if now-last_report >= 1:
-                        print(json.dumps({"mode":"shadow","source":"coinbase_exchange",
+                        latest = {"mode":"shadow","source":"coinbase_exchange",
                             "timestamp":time.time(),"fresh":last_match is not None and now-last_match < 5,
-                            "windows":flow.snapshot()}), flush=True)
+                            "windows":flow.snapshot()}
+                        print(json.dumps(latest), flush=True)
                         last_report = now
         except Exception as exc:
-            print(json.dumps({"mode":"shadow","fresh":False,"error":type(exc).__name__}), flush=True)
+            latest = {"mode":"shadow","fresh":False,"error":type(exc).__name__}
+            print(json.dumps(latest), flush=True)
             await asyncio.sleep(5)
 
 if __name__ == "__main__":
+    Thread(target=ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT","8080"))), Handler).serve_forever, daemon=True).start()
     asyncio.run(run())
