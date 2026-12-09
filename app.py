@@ -12,6 +12,11 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import brier_score_loss
 from concurrent.futures import ThreadPoolExecutor
 st.set_page_config(page_title='Bitcoin Predictor V6 Intelligent Signal Engine',layout='wide')
+page=st.sidebar.radio("Dashboard",["Predictions","Paper Trading Test"],key="dashboard_page")
+if page=="Paper Trading Test":
+    from paper_dashboard import render
+    render()
+    st.stop()
 st.title('₿ Bitcoin Predictor V6 Intelligent Signal Engine')
 st.caption('Experimental forecasts • Coinbase BTC/USD • UTC • Paper testing only')
 URL='https://api.exchange.coinbase.com/products/BTC-USD'
