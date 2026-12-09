@@ -14,6 +14,9 @@ def main():
     session = os.environ["PAPER_SESSION"]
     start = float(os.environ["PAPER_START"])
     bridge = ExecutionBridge(path, session, start)
+    from paper_replay_coordinator import WORKERS
+    observations = sqlite3.connect(path, isolation_level=None)
+    observations.execute("CREATE TABLE IF NOT EXISTS worker_observations (worker TEXT PRIMARY KEY, received REAL NOT NULL, count INTEGER NOT NULL, payload TEXT NOT NULL)")
     class Handler(BaseHTTPRequestHandler):
         def send_json(self, status, body):
             data = json.dumps(body, allow_nan=False).encode()
@@ -29,19 +32,31 @@ def main():
                 return self.send_json(200, {"status":"ok","mode":"paper_only"})
             if not self.authorized():
                 return self.send_json(401, {"error":"unauthorized"})
+            if self.path == "/connections":
+                rows = observations.execute("SELECT worker,received,count FROM worker_observations").fetchall()
+                return self.send_json(200, {"workers": {w:{"received":t,"count":n} for w,t,n in rows}})
             if self.path == "/report":
                 return self.send_json(200, {"session":session,"start":start,"workers":bridge.report()})
             return self.send_json(404, {"error":"not found"})
         def do_POST(self):
             if not self.authorized():
                 return self.send_json(401, {"error":"unauthorized"})
-            if self.path != "/execute":
+            if self.path not in ("/execute", "/observe"):
                 return self.send_json(404, {"error":"not found"})
             try:
                 size = int(self.headers.get("Content-Length","0"))
                 if not 0 < size <= 65536:
                     raise ValueError("invalid body length")
                 data = json.loads(self.rfile.read(size))
+                if self.path == "/observe":
+                    worker = data["worker"]
+                    if worker not in WORKERS or not isinstance(data["observation"], dict):
+                        raise ValueError("invalid worker observation")
+                    received = time.time()
+                    payload = json.dumps(data["observation"], allow_nan=False)
+                    observations.execute("INSERT INTO worker_observations VALUES (?,?,1,?) ON CONFLICT(worker) DO UPDATE SET received=excluded.received,count=count+1,payload=excluded.payload",(worker,received,payload))
+                    print(json.dumps({"event":"PAPER_WORKER_CONNECTED","worker":worker,"received":received,"observation_event":data["observation"].get("event","snapshot")}),flush=True)
+                    return self.send_json(200, {"received":True,"worker":worker})
                 # Only trusted adapters may supply verified exchange quote provenance.
                 executed = bridge.execute(data["intent"], data["quote"], time.time())
                 result = {"executed":executed,"worker":data["intent"]["worker"]}
@@ -65,6 +80,7 @@ def main():
         server.serve_forever()
     finally:
         bridge.close()
+        observations.close()
         server.server_close()
 
 if __name__ == "__main__":
