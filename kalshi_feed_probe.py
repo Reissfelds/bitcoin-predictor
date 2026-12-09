@@ -6,6 +6,30 @@ from websockets.asyncio.client import connect
 URL="wss://external-api-ws.kalshi.com/trade-api/ws/v2"
 PATH="/trade-api/ws/v2"
 
+from decimal import Decimal
+from datetime import datetime
+from urllib.request import urlopen
+
+def market_lookup():
+    url="https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100"
+    with urlopen(url,timeout=5) as response:
+        data=json.load(response,parse_float=Decimal)
+    now=time.time()
+    candidates=[]
+    for m in data.get("markets",[]):
+        try:
+            ticker=m["ticker"]
+            opened=datetime.fromisoformat(m["open_time"].replace("Z","+00:00")).timestamp()
+            close=datetime.fromisoformat(m["close_time"].replace("Z","+00:00")).timestamp()
+            target=Decimal(str(m["floor_strike"]))
+            if ticker.startswith("KXBTC15M-") and opened<=now<close and 0<close-now<=900 and target.is_finite() and target>0:
+                candidates.append((ticker,target,close))
+        except (KeyError,ValueError,TypeError,ArithmeticError):
+            continue
+    if len(candidates)!=1:
+        return None
+    return candidates[0]
+
 async def run():
     key_id=os.getenv("KALSHI_API_KEY_ID","").strip()
     raw=os.getenv("KALSHI_PRIVATE_KEY","").strip()
@@ -43,8 +67,9 @@ async def run():
             async with connect(URL,additional_headers=headers,open_timeout=15) as ws:
                 print("AUTHENTICATED_WEBSOCKET",flush=True)
                 await ws.send(json.dumps({"id":1,"cmd":"subscribe","params":{"channels":["cfbenchmarks_value_5hz"],"index_ids":["BRTI"]}}))
-                count=0
-                start=time.monotonic()
+                market=None
+                next_lookup=0
+                lookup_task=None
                 while True:
                     msg=json.loads(await asyncio.wait_for(ws.recv(),timeout=30))
                     typ=msg.get("type")
@@ -67,7 +92,22 @@ async def run():
                                 continue
                         except (KeyError,TypeError,ValueError,InvalidOperation,AttributeError):
                             continue
-                        print(json.dumps({"event":"BRTI_PRICE","index":"BRTI","price_usd":str(price),"source_ts_ms":source_ms,"received_ts_ms":received_ms,"lag_ms":received_ms-source_ms}),flush=True)
+                        if lookup_task is not None and lookup_task.done():
+                            try:
+                                market=lookup_task.result()
+                                if market:
+                                    print(json.dumps({"event":"MARKET_TARGET","ticker":market[0],"target_usd":str(market[1]),"close_ts":market[2]}),flush=True)
+                            except Exception as exc:
+                                market=None
+                                print("MARKET_LOOKUP_ERROR",type(exc).__name__,flush=True)
+                            lookup_task=None
+                        if lookup_task is None and time.monotonic()>=next_lookup:
+                            lookup_task=asyncio.create_task(asyncio.to_thread(market_lookup))
+                            next_lookup=time.monotonic()+10
+                        row={"event":"BRTI_PRICE","index":"BRTI","price_usd":str(price),"source_ts_ms":source_ms,"received_ts_ms":received_ms,"lag_ms":received_ms-source_ms}
+                        if market and 0<market[2]-source_ms/1000<=900 and market[2]>time.time():
+                            row.update(ticker=market[0],target_usd=str(market[1]),close_ts=market[2],gap_usd=str(price-market[1]),seconds_remaining=market[2]-source_ms/1000)
+                        print(json.dumps(row),flush=True)
         except Exception as e:
             status=getattr(getattr(e,"response",None),"status_code",None)
             print("CONNECTION_ERROR",type(e).__name__,status,flush=True)
