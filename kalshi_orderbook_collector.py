@@ -5,7 +5,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from websockets.asyncio.client import connect
 from kalshi_feed_probe import market_lookup, URL, PATH
 from paper_exchange_book import Book
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading, socket
 
 latest = None
@@ -20,7 +20,7 @@ class QuoteHandler(BaseHTTPRequestHandler):
         if report is None or not report['recent_update'] or not 0 <= now-report['exchange_update_ms'] <= 2000:
             self.send_error(503)
             return
-        body = json.dumps(report).encode()
+        body = json.dumps(dict(report, update_age_ms=now-report['exchange_update_ms'])).encode()
         self.send_response(200)
         self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(body)))
@@ -29,7 +29,8 @@ class QuoteHandler(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
 
-class QuoteServer(HTTPServer):
+class QuoteServer(ThreadingHTTPServer):
+    daemon_threads = True
     address_family = socket.AF_INET6
     def server_bind(self):
         self.socket.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
@@ -99,10 +100,12 @@ async def run():
                     frame=json.loads(await asyncio.wait_for(ws.recv(),timeout=min(30,max(.1,close-time.time()))))
                     received=time.time_ns()//1000000
                     result=process(book,frame,received)
-                    if result is not None and received-last>=1000:
+                    if result is not None:
                         latest=result
-                        print(json.dumps(result),flush=True)
-                        last=received
+                        if received-last>=1000:
+                            print(json.dumps(result),flush=True)
+                            last=received
+                latest=None
         except Exception as exc:
             latest=None
             print(json.dumps({"event":"ORDERBOOK_RECONNECT","kind":type(exc).__name__}),flush=True)
