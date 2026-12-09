@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 
 from websockets.asyncio.client import connect
 import kalshi_feed_probe as feed
+from paper_worker_publisher import Publisher
 
 VERSION = "v8-trend-fusion-v1"
 HORIZONS = tuple(range(1, 16))
@@ -292,6 +293,7 @@ def checkpoint(row,ticks):
     feed.emit(record)
 
 async def main():
+    feed.emit=Publisher("v8-trend-fusion-shadow").wrap(feed.emit)
     if os.getenv("LIVE_TRADING","false").strip().lower() not in ("false","0","no"):
         raise RuntimeError("Shadow-only worker refuses LIVE_TRADING")
     original_emit=feed.emit
