@@ -4,12 +4,19 @@ from urllib.request import urlopen
 from urllib.error import URLError
 import threading
 
+def validate_book_age(data, now_ms):
+    ts=data.get('exchange_update_ms')
+    if type(ts) is not int or not 0 <= now_ms-ts <= 2000:
+        raise ValueError('stale or invalid exchange timestamp')
+    return now_ms-ts
+
 def read_market_data(url):
     with urlopen(url,timeout=2) as response:
         data=json.loads(response.read(65536))
     now=time.time_ns()//1000000
-    if data.get('execution_enabled') is not False or data.get('recent_update') is not True or not 0 <= now-data['exchange_update_ms'] <= 2000 or not data.get('levels'):
+    if data.get('execution_enabled') is not False or data.get('recent_update') is not True or not data.get('levels'):
         raise ValueError('unverified or stale diagnostic book')
+    validate_book_age(data, now)
     return data
 
 def monitor_market_data(url, path):
@@ -19,11 +26,21 @@ def monitor_market_data(url, path):
     while True:
         try:
             data=read_market_data(url)
-            db.execute('INSERT OR IGNORE INTO market_book_history VALUES (?,?,?,?,?)',(data['ticker'],data['sequence'],data['exchange_update_ms'],time.time_ns()//1000000,json.dumps(data,allow_nan=False)))
-            print(json.dumps({'event':'PAPER_MARKET_DATA_CONNECTED','ticker':data['ticker'],'sequence':data['sequence'],'age_ms':time.time_ns()//1000000-data['exchange_update_ms'],'execution_enabled':False}),flush=True)
+            payload=json.dumps(data,allow_nan=False)
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                captured=time.time_ns()//1000000
+                validate_book_age(data,captured)
+                db.execute('INSERT OR IGNORE INTO market_book_history VALUES (?,?,?,?,?)',(data['ticker'],data['sequence'],data['exchange_update_ms'],captured,payload))
+                db.execute('COMMIT')
+            except BaseException:
+                db.execute('ROLLBACK')
+                raise
+            age=validate_book_age(data,time.time_ns()//1000000)
+            print(json.dumps({'event':'PAPER_MARKET_DATA_CONNECTED','ticker':data['ticker'],'sequence':data['sequence'],'age_ms':age,'execution_enabled':False}),flush=True)
         except (OSError,ValueError,KeyError,TypeError,sqlite3.Error) as exc:
             print(json.dumps({'event':'PAPER_MARKET_DATA_UNAVAILABLE','kind':type(exc).__name__}),flush=True)
-        time.sleep(1)
+        time.sleep(0.5)
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from paper_execution_bridge import ExecutionBridge
 from paper_live_observation_link import inspect
