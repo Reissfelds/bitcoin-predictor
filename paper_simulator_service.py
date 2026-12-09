@@ -34,7 +34,8 @@ def monitor_market_data(url, path):
                 db.execute('INSERT OR IGNORE INTO market_book_history VALUES (?,?,?,?,?)',(data['ticker'],data['sequence'],data['exchange_update_ms'],captured,payload))
                 db.execute('COMMIT')
             except BaseException:
-                db.execute('ROLLBACK')
+                if db.in_transaction:
+                    db.execute('ROLLBACK')
                 raise
             age=validate_book_age(data,time.time_ns()//1000000)
             print(json.dumps({'event':'PAPER_MARKET_DATA_CONNECTED','ticker':data['ticker'],'sequence':data['sequence'],'age_ms':age,'execution_enabled':False}),flush=True)
@@ -143,7 +144,8 @@ def main():
                         observations.execute("INSERT INTO worker_observations VALUES (?,?,1,?) ON CONFLICT(worker) DO UPDATE SET received=excluded.received,count=count+1,payload=excluded.payload",(worker,received,payload))
                         observations.execute("COMMIT")
                     except BaseException:
-                        observations.execute("ROLLBACK")
+                        if observations.in_transaction:
+                            observations.execute("ROLLBACK")
                         raise
                     print(json.dumps({"event":"PAPER_WORKER_CONNECTED","worker":worker,"received":received,"observation_event":data["observation"].get("event","snapshot")}),flush=True)
                     print(json.dumps(dict(alignment,event="PAPER_OBSERVATION_ALIGNMENT",observation_id=obs_id)),flush=True)
@@ -157,7 +159,7 @@ def main():
                 print(json.dumps({"event":"PAPER_FILL" if executed else "PAPER_NO_FILL",**result}),flush=True)
                 return self.send_json(200,result)
             except (ValueError, KeyError, TypeError, ArithmeticError, sqlite3.Error) as exc:
-                print(json.dumps({"event":"PAPER_REJECT","reason":str(exc)}),flush=True)
+                print(json.dumps({"event":"PAPER_REJECT","reason":str(exc),"kind":type(exc).__name__,"sqlite_error":getattr(exc,"sqlite_errorname",None)}),flush=True)
                 return self.send_json(422, {"error":str(exc)})
         def log_message(self, *_):
             pass
