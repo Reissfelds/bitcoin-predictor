@@ -3,6 +3,7 @@ import asyncio
 import os
 import time
 import kalshi_feed_probe as feed
+from paper_worker_publisher import Publisher
 from v8_trend_fusion_shadow import (
     HORIZONS, FORECAST_STEP_S, state, candle_loop, direction, vote,
     pending, score_pending
@@ -61,6 +62,7 @@ def checkpoint(row,ticks):
             candle_boundary=state["boundary"])
 
 async def main():
+    feed.emit=Publisher("v8-indicator-only-shadow").wrap(feed.emit)
     if os.getenv("LIVE_TRADING","false").strip().lower() not in ("false","0","no"):
         raise RuntimeError("Shadow-only worker refuses LIVE_TRADING")
     original_emit=feed.emit
