@@ -19,12 +19,28 @@ def read_market_data(url):
     validate_book_age(data, now)
     return data
 
+def prune_expired_books(db, now=None):
+    # Raw quote cache only; never touch observations, forecasts or ledger.
+    cutoff = int(((time.time() if now is None else now)-3600)*1000)
+    deleted = 0
+    for _ in range(100):
+        cur = db.execute("DELETE FROM market_book_history WHERE rowid IN (SELECT rowid FROM market_book_history WHERE exchange_ms < ? ORDER BY exchange_ms LIMIT 100)", (cutoff,))
+        deleted += cur.rowcount
+        if cur.rowcount < 100:
+            break
+    print(json.dumps({"event":"PAPER_STORAGE_RETENTION","deleted_books":deleted,"retention_seconds":3600,"free_pages":db.execute("PRAGMA freelist_count").fetchone()[0]}),flush=True)
+    return deleted
+
 def monitor_market_data(url, path):
     db=sqlite3.connect(path,timeout=10,isolation_level=None)
     db.execute('CREATE TABLE IF NOT EXISTS market_book_history (ticker TEXT NOT NULL, sequence INTEGER NOT NULL, exchange_ms INTEGER NOT NULL, captured_ms INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(ticker,sequence))')
     db.execute('CREATE INDEX IF NOT EXISTS market_book_time ON market_book_history(exchange_ms)')
+    next_prune=0
     while True:
         try:
+            if time.monotonic()>=next_prune:
+                next_prune=time.monotonic()+60
+                prune_expired_books(db)
             data=read_market_data(url)
             payload=json.dumps(data,allow_nan=False)
             db.execute('BEGIN IMMEDIATE')
