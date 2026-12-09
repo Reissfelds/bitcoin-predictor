@@ -105,3 +105,5 @@ async def run():
 if __name__ == "__main__":
     Thread(target=ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT","8080"))), Handler).serve_forever, daemon=True).start()
     asyncio.run(run())
+
+# Paper observation integration enabled through environment configuration.
