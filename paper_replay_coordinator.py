@@ -3,7 +3,7 @@ Consumes explicit, externally supplied synthetic fill records, never orders.
 """
 import json
 import sqlite3
-from decimal import Decimal
+from math import isfinite
 from paper_competition_ledger import Account
 
 WORKERS = ("kalshi-entry-exit-shadow", "v8-indicator-only-shadow",
@@ -11,6 +11,10 @@ WORKERS = ("kalshi-entry-exit-shadow", "v8-indicator-only-shadow",
 
 class Replay:
     def __init__(self, path, session, start):
+        if not isinstance(session, str) or not session.strip():
+            raise ValueError("invalid session")
+        if isinstance(start, bool) or not isinstance(start, (int, float)) or not isfinite(start) or start < 0:
+            raise ValueError("invalid session start")
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, start REAL NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS events (session TEXT, id TEXT, payload TEXT NOT NULL, PRIMARY KEY(session,id))")
@@ -18,6 +22,7 @@ class Replay:
         self.start = start
         self.db.execute("INSERT OR IGNORE INTO sessions VALUES (?,?)", (session,start))
         if self.db.execute("SELECT start FROM sessions WHERE id=?", (session,)).fetchone()[0] != start:
+            self.db.close()
             raise ValueError("session start mismatch")
 
     def _accounts(self):
@@ -27,15 +32,27 @@ class Replay:
         return accounts
 
     def _apply(self, accounts, event):
+        if not isinstance(event, dict) or event.get("worker") not in accounts:
+            raise ValueError("unknown worker")
         account = accounts[event["worker"]]
         if event["type"] != "synthetic_fill":
             raise ValueError("only explicit synthetic fills supported")
+        if not isinstance(event.get("fill"), dict):
+            raise ValueError("invalid fill record")
         args = dict(event["fill"])
+        for key in ("now", "opens", "closes", "quote_time"):
+            value = args.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or value < 0:
+                raise ValueError("invalid timestamp")
+        if account.journal and args["now"] < account.journal[-1]["timestamp"]:
+            raise ValueError("out of order fill")
         if "start" in args:
             raise ValueError("session start is fixed")
         account.fill(start=self.start, **args)
 
     def append(self, event_id, event):
+        if not isinstance(event_id, str) or not event_id.strip():
+            raise ValueError("invalid event id")
         payload = json.dumps(event, sort_keys=True, allow_nan=False)
         self.db.execute("BEGIN IMMEDIATE")
         try:
