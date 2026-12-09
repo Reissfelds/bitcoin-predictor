@@ -1,5 +1,5 @@
 import asyncio, base64, json, os, time
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_ssh_private_key, load_der_private_key
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from websockets.asyncio.client import connect
 
@@ -7,14 +7,27 @@ URL="wss://external-api-ws.kalshi.com/trade-api/ws/v2"
 PATH="/trade-api/ws/v2"
 
 async def run():
-    try:
-        key_id=os.environ["KALSHI_API_KEY_ID"].strip()
-        key=load_pem_private_key(os.environ["KALSHI_PRIVATE_KEY"].replace("\\n","\n").encode(),password=None)
-        if not key_id or not isinstance(key,Ed25519PrivateKey):
-            raise ValueError("invalid key configuration")
-    except Exception:
-        print("CONFIG_ERROR: missing or invalid Ed25519 credentials",flush=True)
+    key_id=os.getenv("KALSHI_API_KEY_ID","").strip()
+    raw=os.getenv("KALSHI_PRIVATE_KEY","").strip()
+    if not key_id or not raw:
+        print("CONFIG_ERROR",json.dumps({"key_id_present":bool(key_id),"private_key_present":bool(raw)}),flush=True)
         return
+    raw=raw.replace("\\n","\n").replace("\r\n","\n")
+    key=None
+    for loader in (load_pem_private_key,load_ssh_private_key,load_der_private_key):
+        try:
+            material=base64.b64decode("".join(raw.split()),validate=True) if loader is load_der_private_key else raw.encode()
+            key=loader(material,password=None)
+            break
+        except Exception:
+            pass
+    if key is None:
+        print("CONFIG_ERROR: private key encoding not recognized; PEM, OpenSSH and base64 DER tested",flush=True)
+        return
+    if not isinstance(key,Ed25519PrivateKey):
+        print("CONFIG_ERROR: parsed key is not Ed25519",flush=True)
+        return
+    print("CONFIG_OK: credentials present and Ed25519 key parsed",flush=True)
     while True:
         try:
             ts=str(time.time_ns()//1000000)
