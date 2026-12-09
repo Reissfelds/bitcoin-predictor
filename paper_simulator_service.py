@@ -58,10 +58,13 @@ def main():
         def authorized(self):
             return hmac.compare_digest(self.headers.get("Authorization",""), "Bearer " + token)
         def do_GET(self):
+            request_received_ns=time.time_ns()
             if self.path == "/health":
                 return self.send_json(200, {"status":"ok","mode":"paper_only"})
             if not (self.authorized() or (os.environ.get("PAPER_READ_TOKEN") and hmac.compare_digest(self.headers.get("Authorization",""), "Bearer " + os.environ["PAPER_READ_TOKEN"]))):
                 return self.send_json(401, {"error":"unauthorized"})
+            if self.path == "/clock":
+                return self.send_json(200,{"received_ns":request_received_ns,"sent_ns":time.time_ns(),"mode":"read_only"})
             if self.path == "/market-data":
                 url=os.environ.get("PAPER_MARKET_DATA_URL")
                 if not url:
