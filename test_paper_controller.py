@@ -41,3 +41,7 @@ class ControllerTests(unittest.TestCase):
     def test_open_position_not_profit(self):
         self.c.process(event())
         self.assertIsNone(self.c.bridge.report()[WORKERS[0]]["net_pnl"])
+
+    def test_malformed_instruction(self):
+        r=self.c.replay([{"intent":None},{"intent":[]},{"intent":"invalid"},event()])
+        self.assertEqual([x["status"] for x in r["outcomes"]],["rejected"]*3+["filled"])
