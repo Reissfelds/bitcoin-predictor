@@ -151,6 +151,16 @@ def history(seconds, boundary, cache):
 
         missing = [t for t in missing if t >= stop]
 
+    # Retry the recent window once if the initial paginated fetch left gaps.
+    # Never manufacture candles or use the still-open candle.
+    recent = wanted[-64:]
+    if any(t not in cache for t in recent):
+        for row in fetch_candles(seconds, recent[0], boundary):
+            if isinstance(row, list) and len(row) == 6:
+                t = pd.to_datetime(row[0], unit="s", utc=True)
+                if t in recent:
+                    cache[t] = row[1:]
+
     d = pd.DataFrame.from_dict(
         cache,
         orient="index",
@@ -305,18 +315,29 @@ def resolve(d, timeframe, seconds):
         )
 
 
+def forecast_deadline(boundary, seconds):
+    return boundary + pd.Timedelta(seconds=min(120, max(10, seconds // 5)))
+
+
 def forecast(d, timeframe, seconds, boundary, artifact):
     step = pd.Timedelta(seconds=seconds)
 
+    if pd.Timestamp.now(tz="UTC") >= forecast_deadline(boundary, seconds):
+        logging.warning("V8.2 %s forecast deadline missed", timeframe)
+        return False
+
     if d.index[-1] != boundary - step:
-        return
+        logging.warning("V8.2 %s latest candle boundary mismatch", timeframe)
+        return False
 
     models, columns, base = artifact
 
     x = features(d).iloc[[-1]][columns]
 
     if not x.notna().all(axis=None):
-        return
+        missing = list(x.columns[x.isna().any(axis=0)])
+        logging.warning("V8.2 %s incomplete features: %s", timeframe, missing)
+        return False
 
     probabilities = {
         name: float(model.predict_proba(x)[0, 1])
@@ -334,12 +355,11 @@ def forecast(d, timeframe, seconds, boundary, artifact):
         np.isfinite(p) and 0 <= p <= 1
         for p in probabilities.values()
     ):
-        return
+        logging.warning("V8.2 %s invalid model probability", timeframe)
+        return False
 
     expiry = boundary + step
-
-    grace = min(120, max(10, seconds // 5))
-    deadline = boundary + pd.Timedelta(seconds=grace)
+    deadline = forecast_deadline(boundary, seconds)
 
     with connect() as db:
         for name, probability in probabilities.items():
@@ -378,6 +398,7 @@ def forecast(d, timeframe, seconds, boundary, artifact):
         "V8.2 %s boundary %s: %s recorded forecasts",
         timeframe, boundary, count
     )
+    return count == len(probabilities)
 
 
 def run_timeframe(timeframe, seconds):
@@ -385,6 +406,7 @@ def run_timeframe(timeframe, seconds):
     trained = None
     artifact = None
     last = None
+    last_resolved = None
     training_thread = None
     state_lock = threading.Lock()
 
@@ -417,14 +439,17 @@ def run_timeframe(timeframe, seconds):
             if boundary != last:
                 d = history(seconds, boundary, cache)
 
-                resolve(d, timeframe, seconds)
+                if last_resolved != boundary:
+                    resolve(d, timeframe, seconds)
+                    last_resolved = boundary
 
                 with state_lock:
                     current_artifact = artifact
                     current_trained = trained
 
+                recorded = False
                 if current_artifact is not None:
-                    forecast(
+                    recorded = forecast(
                         d, timeframe, seconds,
                         boundary, current_artifact
                     )
@@ -448,7 +473,10 @@ def run_timeframe(timeframe, seconds):
                     )
                     training_thread.start()
 
-                last = boundary
+                if recorded or pd.Timestamp.now(tz="UTC") >= forecast_deadline(boundary, seconds):
+                    last = boundary
+                elif current_artifact is None:
+                    logging.info("V8.2 %s awaiting trained artifact within forecast window", timeframe)
 
             time.sleep(2)
 
@@ -486,5 +514,16 @@ def main():
         thread.join()
 
 
+def self_test():
+    # Deterministic tests of deadline policy; no market or database writes.
+    b = pd.Timestamp("2026-01-01T00:00:00Z")
+    for seconds, grace in [(60, 12), (300, 60), (900, 120), (3600, 120), (86400, 120)]:
+        assert forecast_deadline(b, seconds) == b + pd.Timedelta(seconds=grace)
+        assert forecast_deadline(b, seconds) < b + pd.Timedelta(seconds=seconds)
+    logging.info("V8.2 forecast deadline self-tests passed (5 timeframes)")
+
+
 if __name__ == "__main__":
-    main()
+    self_test()
+    if "--self-test" not in __import__("sys").argv:
+        main()
