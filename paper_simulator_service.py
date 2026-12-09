@@ -30,8 +30,11 @@ def main():
         def do_GET(self):
             if self.path == "/health":
                 return self.send_json(200, {"status":"ok","mode":"paper_only"})
-            if not self.authorized():
+            if not (self.authorized() or (os.environ.get("PAPER_READ_TOKEN") and hmac.compare_digest(self.headers.get("Authorization",""), "Bearer " + os.environ["PAPER_READ_TOKEN"]))):
                 return self.send_json(401, {"error":"unauthorized"})
+            if self.path == "/history":
+                snapshot = bridge.replay.snapshot()
+                return self.send_json(200, {"session":session,"workers":{w:{"journal":a["journal"][-200:]} for w,a in snapshot.items()}})
             if self.path == "/connections":
                 rows = observations.execute("SELECT worker,received,count FROM worker_observations").fetchall()
                 return self.send_json(200, {"workers": {w:{"received":t,"count":n} for w,t,n in rows}})
