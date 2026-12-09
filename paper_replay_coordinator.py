@@ -1,0 +1,62 @@
+"""Offline replay coordinator for independent hypothetical accounts.
+Consumes explicit, externally supplied synthetic fill records, never orders.
+"""
+import json
+import sqlite3
+from decimal import Decimal
+from paper_competition_ledger import Account
+
+WORKERS = ("kalshi-entry-exit-shadow", "v8-indicator-only-shadow",
+           "v8-trend-fusion-shadow", "kalshi-trend-shadow", "v8-whale-shadow")
+
+class Replay:
+    def __init__(self, path, session, start):
+        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, start REAL NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS events (session TEXT, id TEXT, payload TEXT NOT NULL, PRIMARY KEY(session,id))")
+        self.session = session
+        self.start = start
+        self.db.execute("INSERT OR IGNORE INTO sessions VALUES (?,?)", (session,start))
+        if self.db.execute("SELECT start FROM sessions WHERE id=?", (session,)).fetchone()[0] != start:
+            raise ValueError("session start mismatch")
+
+    def _accounts(self):
+        accounts = {name: Account(name) for name in WORKERS}
+        for (payload,) in self.db.execute("SELECT payload FROM events WHERE session=? ORDER BY rowid", (self.session,)):
+            self._apply(accounts, json.loads(payload))
+        return accounts
+
+    def _apply(self, accounts, event):
+        account = accounts[event["worker"]]
+        if event["type"] != "synthetic_fill":
+            raise ValueError("only explicit synthetic fills supported")
+        args = dict(event["fill"])
+        if "start" in args:
+            raise ValueError("session start is fixed")
+        account.fill(start=self.start, **args)
+
+    def append(self, event_id, event):
+        payload = json.dumps(event, sort_keys=True, allow_nan=False)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            old = self.db.execute("SELECT payload FROM events WHERE session=? AND id=?", (self.session,event_id)).fetchone()
+            if old:
+                if old[0] != payload:
+                    raise ValueError("conflicting event id")
+                self.db.execute("COMMIT")
+                return False
+            accounts = self._accounts()
+            self._apply(accounts,event)
+            self.db.execute("INSERT INTO events VALUES (?,?,?)",(self.session,event_id,payload))
+            self.db.execute("COMMIT")
+            return True
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def snapshot(self):
+        return {name: {"cash":str(a.cash), "positions":[{"ticker":k[0],"side":k[1],"qty":str(v)} for k,v in a.positions.items() if v], "journal":a.journal}
+                for name,a in self._accounts().items()}
+
+    def close(self):
+        self.db.close()
