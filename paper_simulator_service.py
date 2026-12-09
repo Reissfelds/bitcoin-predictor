@@ -18,6 +18,8 @@ def main():
     from paper_replay_coordinator import WORKERS
     observations = sqlite3.connect(path, isolation_level=None)
     observations.execute("CREATE TABLE IF NOT EXISTS worker_observations (worker TEXT PRIMARY KEY, received REAL NOT NULL, count INTEGER NOT NULL, payload TEXT NOT NULL)")
+    observations.execute("CREATE TABLE IF NOT EXISTS worker_observation_history (id INTEGER PRIMARY KEY, worker TEXT NOT NULL, received REAL NOT NULL, payload TEXT NOT NULL)")
+    observations.execute("CREATE INDEX IF NOT EXISTS observation_history_worker ON worker_observation_history(worker,id)")
     class Handler(BaseHTTPRequestHandler):
         def send_json(self, status, body):
             data = json.dumps(body, allow_nan=False).encode()
@@ -36,6 +38,9 @@ def main():
             if self.path == "/history":
                 snapshot = bridge.replay.snapshot()
                 return self.send_json(200, {"session":session,"workers":{w:{"journal":a["journal"][-200:]} for w,a in snapshot.items()}})
+            if self.path == "/observation-history":
+                rows = observations.execute("SELECT id,worker,received,payload FROM worker_observation_history ORDER BY id DESC LIMIT 200").fetchall()
+                return self.send_json(200, {"mode":"read_only","observations":[dict(id=i,worker=w,received=t,observation=json.loads(p)) for i,w,t,p in reversed(rows)]})
             if self.path == "/diagnostics":
                 rows = observations.execute("SELECT worker,received,payload FROM worker_observations").fetchall()
                 return self.send_json(200, {"mode":"read_only","workers":{w:dict(inspect(w,json.loads(p)),received=t) for w,t,p in rows}})
@@ -55,13 +60,22 @@ def main():
                 if not 0 < size <= 65536:
                     raise ValueError("invalid body length")
                 data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError("invalid request object")
                 if self.path == "/observe":
                     worker = data["worker"]
                     if worker not in WORKERS or not isinstance(data["observation"], dict):
                         raise ValueError("invalid worker observation")
                     received = time.time()
                     payload = json.dumps(data["observation"], allow_nan=False)
-                    observations.execute("INSERT INTO worker_observations VALUES (?,?,1,?) ON CONFLICT(worker) DO UPDATE SET received=excluded.received,count=count+1,payload=excluded.payload",(worker,received,payload))
+                    observations.execute("BEGIN IMMEDIATE")
+                    try:
+                        observations.execute("INSERT INTO worker_observation_history(worker,received,payload) VALUES (?,?,?)",(worker,received,payload))
+                        observations.execute("INSERT INTO worker_observations VALUES (?,?,1,?) ON CONFLICT(worker) DO UPDATE SET received=excluded.received,count=count+1,payload=excluded.payload",(worker,received,payload))
+                        observations.execute("COMMIT")
+                    except BaseException:
+                        observations.execute("ROLLBACK")
+                        raise
                     print(json.dumps({"event":"PAPER_WORKER_CONNECTED","worker":worker,"received":received,"observation_event":data["observation"].get("event","snapshot")}),flush=True)
                     return self.send_json(200, {"received":True,"worker":worker})
                 # Only trusted adapters may supply verified exchange quote provenance.
