@@ -114,5 +114,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+def research_log_loop():
+    import time
+    while True:
+        try:
+            for table in ("v8_shadow_forecasts", "v82_forecasts"):
+                rows = query("SELECT model, count(*) AS forecasts, count(*) FILTER (WHERE actual IN (0,1)) AS resolved, avg(((probability>=0.5)=(actual=1))::int) FILTER (WHERE actual IN (0,1)) AS accuracy, avg(power(probability-actual,2)) FILTER (WHERE actual IN (0,1)) AS brier FROM " + table + " WHERE recorded >= now()-interval '24 hours' GROUP BY model ORDER BY model")
+                print(json.dumps({"research_report":table,"window":"rolling_24h","as_of":datetime.now(timezone.utc),"data":rows},default=str),flush=True)
+        except Exception:
+            print("research_report unavailable",flush=True)
+        time.sleep(900)
+
 if __name__ == "__main__":
+    import threading
+    threading.Thread(target=research_log_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT","8080"))), Handler).serve_forever()
