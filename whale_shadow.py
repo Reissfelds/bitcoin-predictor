@@ -8,6 +8,8 @@ import websockets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 import os
+from paper_worker_publisher import Publisher
+paper_publisher=Publisher("v8-whale-shadow")
 latest = {'fresh': False}
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -93,6 +95,7 @@ async def run():
                             "timestamp":time.time(),"fresh":last_match is not None and now-last_match < 5,
                             "windows":flow.snapshot()}
                         print(json.dumps(latest), flush=True)
+                        paper_publisher.publish(latest)
                         last_report = now
         except Exception as exc:
             latest = {"mode":"shadow","fresh":False,"error":type(exc).__name__}
