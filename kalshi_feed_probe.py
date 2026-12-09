@@ -5,6 +5,8 @@ from websockets.asyncio.client import connect
 
 URL="wss://external-api-ws.kalshi.com/trade-api/ws/v2"
 PATH="/trade-api/ws/v2"
+# Default remains unchanged for other callers; trend shadow sets its own bounded budget.
+DECISION_MAX_AGE_MS=250
 
 from decimal import Decimal
 from datetime import datetime
@@ -36,7 +38,7 @@ CHECKPOINTS=(600,300,180,60,30,15,5)
 forecasts={}
 scored=set()
 def shadow_checkpoint(row,ticks):
-    if 'ticker' not in row or not -50<=row['decision_age_ms']<=250:
+    if 'ticker' not in row or not -50<=row['decision_age_ms']<=DECISION_MAX_AGE_MS:
         return
     remaining=row['close_ts']-row['decision_ts_ms']/1000
     horizon=next((h for h in CHECKPOINTS if h-1<=remaining<=h),None)
@@ -64,7 +66,7 @@ def shadow_checkpoint(row,ticks):
         projection=(sum(observed)+Decimal(row['price_usd'])*max(0,300-len(observed)))/300
     predictions['settlement_hold']=direction(projection)
     stamp=time.time_ns()//1000000
-    if stamp>=row['close_ts']*1000 or stamp-row['source_ts_ms']>250:
+    if stamp>=row['close_ts']*1000 or stamp-row['source_ts_ms']>DECISION_MAX_AGE_MS:
         return
     record={'event':'SHADOW_FORECAST','ticker':row['ticker'],'horizon':horizon,'source_ts_ms':row['source_ts_ms'],'recorded_ts_ms':stamp,'close_ts':row['close_ts'],'target_usd':row['target_usd'],'raw_usd':row['price_usd'],'avg60_usd':str(avg),'projected_hold_usd':str(projection),'predictions':predictions}
     forecasts[k]=record
@@ -106,7 +108,7 @@ graph_last_ms=None
 def graph_shadow(row):
     global graph_last_ms
     t=row['source_ts_ms']
-    if not -50<=row['decision_age_ms']<=250 or t%200:
+    if not -50<=row['decision_age_ms']<=DECISION_MAX_AGE_MS or t%200:
         return
     if graph_last_ms is not None and t<=graph_last_ms:
         return
@@ -145,7 +147,7 @@ def graph_shadow(row):
         turnover=(sum(values[n:])+p*n)/300
         pred={'raw_persistence':str(p),'average_persistence':str(avg),'window_turnover_hold':str(turnover)}
         stamp=time.time_ns()//1000000
-        if stamp-t>250 or stamp>=t+horizon:
+        if stamp-t>DECISION_MAX_AGE_MS or stamp>=t+horizon:
             continue
         graph_pending[(t+horizon,t)]=pred
         emit({'event':'GRAPH_TEST_FORECAST','source_ts_ms':t,'recorded_ts_ms':stamp,'due_ts_ms':t+horizon,'horizon_ms':horizon,'predictions':pred})
@@ -273,14 +275,14 @@ async def run():
                         if market and 0<market[2]-source_ms/1000<=900 and market[2]>now:
                             row.update(ticker=market[0],target_usd=str(market[1]),close_ts=market[2],gap_usd=str(price-market[1]),seconds_remaining=market[2]-source_ms/1000)
                             try:
-                                row["velocity_analysis"]=analyze(ticks,market[1],market[2],now) if -50<=received_ms-source_ms<=250 else {"ready":False,"reason":"timestamp age outside latency budget"}
+                                row["velocity_analysis"]=analyze(ticks,market[1],market[2],now) if -50<=received_ms-source_ms<=DECISION_MAX_AGE_MS else {"ready":False,"reason":"timestamp age outside latency budget"}
                             except (ValueError,ArithmeticError,TypeError):
                                 row["velocity_analysis"]={"ready":False,"reason":"invalid analysis input"}
                         row['processing_us']=(time.perf_counter_ns()-processing_start)//1000
                         row['decision_ts_ms']=time.time_ns()//1000000
                         row['decision_age_ms']=row['decision_ts_ms']-source_ms
                         row['dropped_log_count']=dropped_logs
-                        if row.get('velocity_analysis',{}).get('ready') and not -50<=row['decision_age_ms']<=250:
+                        if row.get('velocity_analysis',{}).get('ready') and not -50<=row['decision_age_ms']<=DECISION_MAX_AGE_MS:
                             row['velocity_analysis']={'ready':False,'reason':'decision age outside latency budget'}
                         emit(row)
                         shadow_checkpoint(row,ticks)
