@@ -1,5 +1,25 @@
 """Private paper-only execution service; never submits exchange orders."""
 import os, json, time, hmac, sqlite3
+from urllib.request import urlopen
+from urllib.error import URLError
+import threading
+
+def read_market_data(url):
+    with urlopen(url,timeout=2) as response:
+        data=json.loads(response.read(65536))
+    now=time.time_ns()//1000000
+    if data.get('execution_enabled') is not False or data.get('recent_update') is not True or not 0 <= now-data['exchange_update_ms'] <= 2000 or not data.get('levels'):
+        raise ValueError('unverified or stale diagnostic book')
+    return data
+
+def monitor_market_data(url):
+    while True:
+        try:
+            data=read_market_data(url)
+            print(json.dumps({'event':'PAPER_MARKET_DATA_CONNECTED','ticker':data['ticker'],'sequence':data['sequence'],'age_ms':time.time_ns()//1000000-data['exchange_update_ms'],'execution_enabled':False}),flush=True)
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            print(json.dumps({'event':'PAPER_MARKET_DATA_UNAVAILABLE','kind':type(exc).__name__}),flush=True)
+        time.sleep(5)
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from paper_execution_bridge import ExecutionBridge
 from paper_live_observation_link import inspect
@@ -35,6 +55,14 @@ def main():
                 return self.send_json(200, {"status":"ok","mode":"paper_only"})
             if not (self.authorized() or (os.environ.get("PAPER_READ_TOKEN") and hmac.compare_digest(self.headers.get("Authorization",""), "Bearer " + os.environ["PAPER_READ_TOKEN"]))):
                 return self.send_json(401, {"error":"unauthorized"})
+            if self.path == "/market-data":
+                url=os.environ.get("PAPER_MARKET_DATA_URL")
+                if not url:
+                    return self.send_json(503,{"error":"collector not configured"})
+                try:
+                    return self.send_json(200,read_market_data(url))
+                except (OSError,ValueError,KeyError,TypeError):
+                    return self.send_json(503,{"error":"fresh collector quote unavailable"})
             if self.path == "/history":
                 snapshot = bridge.replay.snapshot()
                 return self.send_json(200, {"session":session,"workers":{w:{"journal":a["journal"][-200:]} for w,a in snapshot.items()}})
@@ -97,6 +125,8 @@ def main():
             super().server_bind()
     server = Server(("::",int(os.environ.get("PORT","8080"))),Handler)
     print(json.dumps({"event":"PAPER_SERVICE_READY","session":session,"start":start,"workers":bridge.report()}),flush=True)
+    if os.environ.get("PAPER_MARKET_DATA_URL"):
+        threading.Thread(target=monitor_market_data,args=(os.environ["PAPER_MARKET_DATA_URL"],),daemon=True).start()
     try:
         server.serve_forever()
     finally:
