@@ -17,10 +17,14 @@ def align(db, worker, observation, received):
         origin=raw/1000 if isinstance(raw,(int,float)) and not isinstance(raw,bool) else None
     elif worker==WORKERS[4]:
         origin=observation.get("timestamp")
+    elif event.endswith("_SCORE") or event in ("ENTRY_EXIT_BOOK","TREND_V8_INPUT","TREND_INPUT_ERROR"):
+        return dict(out,status="diagnostic_only")
     else:
         return out
-    if isinstance(origin,bool) or not isinstance(origin,(int,float)) or not math.isfinite(origin) or not 0<=origin<=received:
+    if isinstance(origin,bool) or not isinstance(origin,(int,float)) or not math.isfinite(origin) or origin<0:
         return dict(out,status="invalid_origin")
+    if origin>received:
+        return dict(out,status="future_origin",clock_lead_ms=round((origin-received)*1000),origin=origin,received=received)
     out["arrival_delay_ms"]=round((received-origin)*1000)
     ticker=observation.get("ticker")
     # Never associate a different explicit contract, or use a quote that
