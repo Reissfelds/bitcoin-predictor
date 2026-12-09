@@ -2,6 +2,7 @@
 import os, json, time, hmac, sqlite3
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from paper_execution_bridge import ExecutionBridge
+from paper_live_observation_link import inspect
 
 def main():
     token = os.environ["PAPER_TOKEN"]
@@ -35,6 +36,9 @@ def main():
             if self.path == "/history":
                 snapshot = bridge.replay.snapshot()
                 return self.send_json(200, {"session":session,"workers":{w:{"journal":a["journal"][-200:]} for w,a in snapshot.items()}})
+            if self.path == "/diagnostics":
+                rows = observations.execute("SELECT worker,received,payload FROM worker_observations").fetchall()
+                return self.send_json(200, {"mode":"read_only","workers":{w:dict(inspect(w,json.loads(p)),received=t) for w,t,p in rows}})
             if self.path == "/connections":
                 rows = observations.execute("SELECT worker,received,count FROM worker_observations").fetchall()
                 return self.send_json(200, {"workers": {w:{"received":t,"count":n} for w,t,n in rows}})
