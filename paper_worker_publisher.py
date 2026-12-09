@@ -3,6 +3,7 @@ import os, json
 from queue import Queue, Full
 from threading import Thread
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 
 class Publisher:
     def __init__(self, worker):
@@ -36,7 +37,7 @@ class Publisher:
                     if response.status != 200:
                         raise RuntimeError("observation rejected")
             except Exception as exc:
-                print(json.dumps({"event":"PAPER_OBSERVE_ERROR","worker":self.worker,"kind":type(exc).__name__}),flush=True)
+                print(json.dumps({"event":"PAPER_OBSERVE_ERROR","worker":self.worker,"kind":type(exc).__name__,"http_status":exc.code if isinstance(exc,HTTPError) else None,"observation_event":row.get("event")}),flush=True)
             finally:
                 self.queue.task_done()
 
