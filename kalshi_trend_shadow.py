@@ -11,6 +11,9 @@ from paper_worker_publisher import Publisher
 state={}
 HORIZONS=(600,300,180,60,30,15,5)
 WINDOWS=(5,15,30,60)
+# Observed p95 ingress age 316ms; bounded diagnostic-only tolerance.
+# Does not change exchange timestamps or execution freshness.
+TREND_MAX_AGE_MS=400
 
 def get_trends():
     boundary=int(time.time())//60*60
@@ -59,7 +62,7 @@ async def refresh():
         await asyncio.sleep(15)
 
 def checkpoint(row,ticks):
-    if 'ticker' not in row or not -50<=row['decision_age_ms']<=250:
+    if 'ticker' not in row or not -50<=row['decision_age_ms']<=TREND_MAX_AGE_MS:
         return
     remaining=row['close_ts']-row['decision_ts_ms']/1000
     h=next((h for h in HORIZONS if h-1<=remaining<=h),None)
@@ -89,7 +92,7 @@ def checkpoint(row,ticks):
     preds={'velocity_ungated':baseline,'velocity_30m_gate':agree([ret['30']]),'velocity_1h_gate':agree([ret['60']]),'velocity_long_gate':agree([ret['30'],ret['60']]),'velocity_all_trends_gate':agree(list(ret.values()))}
     preds['velocity_v8_gate']=agree([v['p']-.5 for v in v8.values()]) if all(k in v8 for k in ('5M','15M','1H')) else 'WAIT'
     stamp=time.time_ns()//1000000
-    if stamp>=row['close_ts']*1000 or stamp-row['source_ts_ms']>250:
+    if stamp>=row['close_ts']*1000 or stamp-row['source_ts_ms']>TREND_MAX_AGE_MS:
         return
     record={'event':'SHADOW_FORECAST','experiment':'long_trend_ablation_v1','ticker':row['ticker'],'horizon':h,'source_ts_ms':row['source_ts_ms'],'recorded_ts_ms':stamp,'close_ts':row['close_ts'],'target_usd':row['target_usd'],'predictions':preds,'returns':ret,'trend_boundary':trend['boundary'],'v8_inputs':v8}
     feed.forecasts[k]=record
@@ -97,6 +100,8 @@ def checkpoint(row,ticks):
 
 async def main():
     feed.emit=Publisher("kalshi-trend-shadow").wrap(feed.emit)
+    feed.DECISION_MAX_AGE_MS=TREND_MAX_AGE_MS
+    feed.emit({'event':'TREND_LATENCY_POLICY','max_age_ms':TREND_MAX_AGE_MS,'mode':'shadow_only'})
     feed.shadow_checkpoint=checkpoint
     feed.graph_shadow=lambda row: None
     asyncio.create_task(refresh())
