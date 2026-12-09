@@ -11,6 +11,24 @@ from datetime import datetime
 from urllib.request import urlopen
 from urllib.error import HTTPError
 from collections import deque
+from queue import Queue, Full
+from threading import Thread
+
+# Keep stdout backpressure off the WebSocket receive path.
+log_queue=Queue(maxsize=4096)
+dropped_logs=0
+def log_writer():
+    while True:
+        row=log_queue.get()
+        print(json.dumps(row,separators=(',',':')),flush=True)
+
+def emit(row):
+    global dropped_logs
+    try:
+        log_queue.put_nowait(row)
+    except Full:
+        dropped_logs+=1
+
 from kalshi_target_velocity import analyze
 
 def market_lookup():
@@ -62,6 +80,7 @@ async def run():
         print("CONFIG_ERROR: parsed key is not Ed25519",flush=True)
         return
     print("CONFIG_OK: credentials present and Ed25519 key parsed",flush=True)
+    Thread(target=log_writer,daemon=True).start()
     while True:
         try:
             ts=str(time.time_ns()//1000000)
@@ -76,7 +95,10 @@ async def run():
                 ticks=deque(maxlen=1000)
                 rate_limit_until=0
                 while True:
-                    msg=json.loads(await asyncio.wait_for(ws.recv(),timeout=30))
+                    frame=await asyncio.wait_for(ws.recv(),timeout=30)
+                    received_ns=time.time_ns()
+                    processing_start=time.perf_counter_ns()
+                    msg=json.loads(frame)
                     typ=msg.get("type")
                     if typ=="error":
                         detail=msg.get("msg",{})
@@ -92,7 +114,7 @@ async def run():
                                 continue
                             price=Decimal(str(payload["value_usd"]))
                             source_ms=int(payload["source_ts_ms"])
-                            received_ms=time.time_ns()//1000000
+                            received_ms=received_ns//1000000
                             if not price.is_finite() or price<=0 or not -1000<=received_ms-source_ms<=5000:
                                 continue
                         except (KeyError,TypeError,ValueError,InvalidOperation,AttributeError):
@@ -131,10 +153,16 @@ async def run():
                         if market and 0<market[2]-source_ms/1000<=900 and market[2]>now:
                             row.update(ticker=market[0],target_usd=str(market[1]),close_ts=market[2],gap_usd=str(price-market[1]),seconds_remaining=market[2]-source_ms/1000)
                             try:
-                                row["velocity_analysis"]=analyze(ticks,market[1],market[2],now)
+                                row["velocity_analysis"]=analyze(ticks,market[1],market[2],now) if -50<=received_ms-source_ms<=250 else {"ready":False,"reason":"timestamp age outside latency budget"}
                             except (ValueError,ArithmeticError,TypeError):
                                 row["velocity_analysis"]={"ready":False,"reason":"invalid analysis input"}
-                        print(json.dumps(row),flush=True)
+                        row['processing_us']=(time.perf_counter_ns()-processing_start)//1000
+                        row['decision_ts_ms']=time.time_ns()//1000000
+                        row['decision_age_ms']=row['decision_ts_ms']-source_ms
+                        row['dropped_log_count']=dropped_logs
+                        if row.get('velocity_analysis',{}).get('ready') and not -50<=row['decision_age_ms']<=250:
+                            row['velocity_analysis']={'ready':False,'reason':'decision age outside latency budget'}
+                        emit(row)
         except Exception as e:
             status=getattr(getattr(e,"response",None),"status_code",None)
             print("CONNECTION_ERROR",type(e).__name__,status,flush=True)
