@@ -2,6 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements-kalshi.txt .
 RUN pip install --no-cache-dir -r requirements-kalshi.txt "psycopg[binary]>=3.2,<4"
-COPY paper_worker_publisher.py kalshi_feed_probe.py kalshi_target_velocity.py test_kalshi_target_velocity.py kalshi_trend_shadow.py ./
+COPY paper_worker_publisher.py kalshi_feed_probe.py kalshi_target_velocity.py test_kalshi_target_velocity.py kalshi_trend_shadow.py test_paper_worker_publisher.py ./
 RUN python -m py_compile kalshi_trend_shadow.py && python -m unittest -v test_kalshi_target_velocity
+RUN python -m unittest -v test_paper_worker_publisher
 CMD ["python","-u","kalshi_trend_shadow.py"]
