@@ -31,6 +31,72 @@ def emit(row):
 
 from kalshi_target_velocity import analyze
 
+# Prospective shadow tests only; no orders or trading credentials used here.
+CHECKPOINTS=(600,300,180,60,30,15,5)
+forecasts={}
+scored=set()
+def shadow_checkpoint(row,ticks):
+    if 'ticker' not in row or not -50<=row['decision_age_ms']<=250:
+        return
+    remaining=row['close_ts']-row['decision_ts_ms']/1000
+    horizon=next((h for h in CHECKPOINTS if h-1<=remaining<=h),None)
+    if horizon is None:
+        return
+    k=(row['ticker'],horizon)
+    if k in forecasts:
+        return
+    end=row['source_ts_ms']/1000
+    recent=sorted({t:Decimal(p) for t,p in ticks if end-60<t<=end}.items())
+    if len(recent)<298 or recent[-1][0]-recent[0][0]<59.4 or any(b[0]-a[0]>.25 for a,b in zip(recent,recent[1:])):
+        return
+    avg=sum(p for t,p in recent)/len(recent)
+    target=Decimal(row['target_usd'])
+    direction=lambda p: 'UP' if p>=target else 'DOWN'
+    predictions={'raw_persistence':direction(Decimal(row['price_usd'])),'average_persistence':direction(avg)}
+    analysis=row.get('velocity_analysis',{})
+    predictions['velocity']=analysis['projection_direction'] if analysis.get('ready') and analysis.get('signal')=='PROJECTION_ONLY' else 'WAIT'
+    # Hold current raw price constant for future samples in final settlement minute.
+    start=row['close_ts']-60
+    observed=[p for t,p in recent if start<=t<row['close_ts']]
+    if remaining>=60:
+        projection=Decimal(row['price_usd'])
+    else:
+        projection=(sum(observed)+Decimal(row['price_usd'])*max(0,300-len(observed)))/300
+    predictions['settlement_hold']=direction(projection)
+    stamp=time.time_ns()//1000000
+    if stamp>=row['close_ts']*1000 or stamp-row['source_ts_ms']>250:
+        return
+    record={'event':'SHADOW_FORECAST','ticker':row['ticker'],'horizon':horizon,'source_ts_ms':row['source_ts_ms'],'recorded_ts_ms':stamp,'close_ts':row['close_ts'],'target_usd':row['target_usd'],'raw_usd':row['price_usd'],'avg60_usd':str(avg),'projected_hold_usd':str(projection),'predictions':predictions}
+    forecasts[k]=record
+    emit(record)
+
+def settled_market(ticker):
+    with urlopen('https://external-api.kalshi.com/trade-api/v2/markets/'+ticker,timeout=5) as response:
+        return json.load(response).get('market',{})
+
+async def score_shadow():
+    while True:
+        await asyncio.sleep(30)
+        for ticker in sorted({k[0] for k,v in forecasts.items() if v['close_ts']<time.time() and k[0] not in scored}):
+            try:
+                m=await asyncio.to_thread(settled_market,ticker)
+                if m.get('ticker')!=ticker or m.get('status') not in ('finalized','settled') or m.get('result') not in ('yes','no'):
+                    continue
+                actual='UP' if m['result']=='yes' else 'DOWN'
+                for k,v in list(forecasts.items()):
+                    if k[0]==ticker:
+                        emit({'event':'SHADOW_SCORE','ticker':ticker,'horizon':k[1],'recorded_ts_ms':v['recorded_ts_ms'],'actual':actual,'predictions':v['predictions'],'correct':{name:(None if pred=='WAIT' else pred==actual) for name,pred in v['predictions'].items()}})
+                        del forecasts[k]
+                scored.add(ticker)
+            except HTTPError as e:
+                emit({'event':'SHADOW_SETTLEMENT_HTTP_ERROR','status':e.code})
+                if e.code==429:
+                    await asyncio.sleep(60)
+                    break
+            except Exception as e:
+                emit({'event':'SHADOW_SETTLEMENT_ERROR','kind':type(e).__name__})
+
+
 def market_lookup():
     url="https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100"
     with urlopen(url,timeout=5) as response:
@@ -81,6 +147,7 @@ async def run():
         return
     print("CONFIG_OK: credentials present and Ed25519 key parsed",flush=True)
     Thread(target=log_writer,daemon=True).start()
+    asyncio.create_task(score_shadow())
     while True:
         try:
             ts=str(time.time_ns()//1000000)
@@ -163,6 +230,7 @@ async def run():
                         if row.get('velocity_analysis',{}).get('ready') and not -50<=row['decision_age_ms']<=250:
                             row['velocity_analysis']={'ready':False,'reason':'decision age outside latency budget'}
                         emit(row)
+                        shadow_checkpoint(row,ticks)
         except Exception as e:
             status=getattr(getattr(e,"response",None),"status_code",None)
             print("CONNECTION_ERROR",type(e).__name__,status,flush=True)
