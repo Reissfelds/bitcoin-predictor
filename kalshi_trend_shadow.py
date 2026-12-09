@@ -1,6 +1,8 @@
 """Isolated prospective trend ablation test; no trading."""
 import asyncio, time, os, json
 from decimal import Decimal
+from datetime import datetime, timezone
+from urllib.parse import urlencode
 from urllib.request import urlopen, Request
 import psycopg
 import kalshi_feed_probe as feed
@@ -12,7 +14,9 @@ WINDOWS=(5,15,30,60)
 
 def get_trends():
     boundary=int(time.time())//60*60
-    req=Request('https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60',headers={'User-Agent':'Reissfelds-shadow-research'})
+    iso=lambda t: datetime.fromtimestamp(t,timezone.utc).isoformat()
+    query=urlencode({"granularity":60,"start":iso(boundary-3660),"end":iso(boundary)})
+    req=Request('https://api.exchange.coinbase.com/products/BTC-USD/candles?'+query,headers={'User-Agent':'Reissfelds-shadow-research','Cache-Control':'no-cache'})
     with urlopen(req,timeout=8) as response:
         rows=json.load(response)
     if not isinstance(rows, list):
@@ -42,7 +46,9 @@ async def refresh():
             state['trend']=trends
             feed.emit({'event':'TREND_INPUT','boundary':trends['boundary'],'returns':trends['returns']})
         except Exception as e:
-            state.pop('trend',None)
+            # Keep the last complete history only within the existing 90s checkpoint gate.
+            if time.time()-state.get('trend',{}).get('boundary',0)>90:
+                state.pop('trend',None)
             feed.emit({'event':'TREND_INPUT_ERROR','kind':type(e).__name__,'detail':str(e) if isinstance(e, ValueError) else 'candle fetch failed'})
         try:
             state['v8']=await asyncio.to_thread(get_v8)
