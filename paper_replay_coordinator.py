@@ -36,6 +36,22 @@ class Replay:
         if not isinstance(event, dict) or event.get("worker") not in accounts:
             raise ValueError("unknown worker")
         account = accounts[event["worker"]]
+        if event["type"] == "settlement":
+            ticker, result, now = event["ticker"], event["result"], event["timestamp"]
+            if not isinstance(ticker,str) or not ticker or result not in ("yes","no") or isinstance(now,bool) or not isinstance(now,(int,float)) or not isfinite(now):
+                raise ValueError("invalid settlement")
+            if account.journal and now < account.journal[-1]["timestamp"]:
+                raise ValueError("out of order settlement")
+            if any(j.get("ticker")==ticker and "result" in j for j in account.journal):
+                raise ValueError("already settled")
+            if not any(q for (t,s),q in account.positions.items() if t==ticker):
+                raise ValueError("no open position")
+            closes=[j["closes"] for j in account.journal if j.get("ticker")==ticker and "closes" in j]
+            if not closes or now<max(closes):
+                raise ValueError("premature settlement")
+            account.settle(ticker,result)
+            account.journal[-1]["timestamp"]=now
+            return
         if event["type"] != "synthetic_fill":
             raise ValueError("only explicit synthetic fills supported")
         if not isinstance(event.get("fill"), dict):
@@ -49,7 +65,10 @@ class Replay:
             raise ValueError("out of order fill")
         if "start" in args:
             raise ValueError("session start is fixed")
+        if any(j.get("ticker")==args.get("ticker") and "result" in j for j in account.journal):
+            raise ValueError("contract already settled")
         account.fill(start=self.start, **args)
+        account.journal[-1]["closes"]=args["closes"]
 
     def append(self, event_id, event):
         if not isinstance(event_id, str) or not event_id.strip():
@@ -80,7 +99,7 @@ class Replay:
         """Report closed-position P/L only; never assume missing marks are zero."""
         report = {}
         for name, account in self._accounts().items():
-            fills = len(account.journal)
+            fills = sum("action" in j for j in account.journal)
             open_positions = sum(1 for qty in account.positions.values() if qty)
             net = account.cash - Decimal("250") if fills and not open_positions else None
             report[name] = {
