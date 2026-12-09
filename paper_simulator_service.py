@@ -23,6 +23,7 @@ def monitor_market_data(url):
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from paper_execution_bridge import ExecutionBridge
 from paper_live_observation_link import inspect
+from paper_live_signal_adapter import classify
 
 def main():
     token = os.environ["PAPER_TOKEN"]
@@ -105,6 +106,9 @@ def main():
                         observations.execute("ROLLBACK")
                         raise
                     print(json.dumps({"event":"PAPER_WORKER_CONNECTED","worker":worker,"received":received,"observation_event":data["observation"].get("event","snapshot")}),flush=True)
+                    diagnostic=classify(worker,data["observation"],received)
+                    if diagnostic["status"]!="unsupported_signal":
+                        print(json.dumps(dict(diagnostic,observation_event=diagnostic["event"],event="PAPER_SIGNAL_CLASSIFIED")),flush=True)
                     return self.send_json(200, {"received":True,"worker":worker})
                 # Only trusted adapters may supply verified exchange quote provenance.
                 executed = bridge.execute(data["intent"], data["quote"], time.time())
