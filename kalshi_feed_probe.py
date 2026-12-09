@@ -97,6 +97,59 @@ async def score_shadow():
                 emit({'event':'SHADOW_SETTLEMENT_ERROR','kind':type(e).__name__})
 
 
+
+# Independent prospective graph proxy test. No app observations are available here.
+# Exact 200ms grid; missing samples invalidate the window instead of interpolation.
+graph_prices={}
+graph_pending={}
+graph_last_ms=None
+def graph_shadow(row):
+    global graph_last_ms
+    t=row['source_ts_ms']
+    if not -50<=row['decision_age_ms']<=250 or t%200:
+        return
+    if graph_last_ms is not None and t<=graph_last_ms:
+        return
+    graph_last_ms=t
+    p=Decimal(row['price_usd'])
+    graph_prices[t]=p
+    for old in list(graph_prices):
+        if old<t-65000:
+            del graph_prices[old]
+    def window(end):
+        return [graph_prices.get(s) for s in range(end-59800,end+1,200)]
+    values=window(t)
+    if any(v is None for v in values):
+        return
+    avg=sum(values)/300
+    # Compare raw persistence, average persistence, and known-window turnover.
+    for key in list(graph_pending):
+        due,origin=key
+        if due>t:
+            continue
+        record=graph_pending.pop(key)
+        if due!=t:
+            emit({'event':'GRAPH_TEST_MISSING','source_ts_ms':origin,'due_ts_ms':due})
+            continue
+        emit({'event':'GRAPH_TEST_SCORE','source_ts_ms':origin,'due_ts_ms':due,'horizon_ms':due-origin,'actual_proxy_usd':str(avg),'predictions':record,'absolute_error_usd':{k:str(abs(Decimal(v)-avg)) for k,v in record.items()}})
+    if t%1000:
+        return
+    delayed={}
+    for delay in (2600,3200,3400,4600):
+        w=window(t-delay)
+        if all(v is not None for v in w):
+            delayed[str(delay)]=str(sum(w)/300)
+    emit({'event':'GRAPH_PROXY','source_ts_ms':t,'raw_usd':str(p),'avg60_usd':str(avg),'display_proxy_by_delay_ms':delayed,'fitted_delay_reference_ms':3333,'target_usd':row.get('target_usd'),'ticker':row.get('ticker'),'decision_age_ms':row['decision_age_ms']})
+    for horizon in (1000,3400,5000,10000,30000):
+        n=horizon//200
+        turnover=(sum(values[n:])+p*n)/300
+        pred={'raw_persistence':str(p),'average_persistence':str(avg),'window_turnover_hold':str(turnover)}
+        stamp=time.time_ns()//1000000
+        if stamp-t>250 or stamp>=t+horizon:
+            continue
+        graph_pending[(t+horizon,t)]=pred
+        emit({'event':'GRAPH_TEST_FORECAST','source_ts_ms':t,'recorded_ts_ms':stamp,'due_ts_ms':t+horizon,'horizon_ms':horizon,'predictions':pred})
+
 def market_lookup():
     url="https://external-api.kalshi.com/trade-api/v2/markets?series_ticker=KXBTC15M&status=open&limit=100"
     with urlopen(url,timeout=5) as response:
@@ -231,6 +284,7 @@ async def run():
                             row['velocity_analysis']={'ready':False,'reason':'decision age outside latency budget'}
                         emit(row)
                         shadow_checkpoint(row,ticks)
+                        graph_shadow(row)
         except Exception as e:
             status=getattr(getattr(e,"response",None),"status_code",None)
             print("CONNECTION_ERROR",type(e).__name__,status,flush=True)
