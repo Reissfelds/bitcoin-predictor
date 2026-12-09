@@ -28,6 +28,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from paper_execution_bridge import ExecutionBridge
 from paper_live_observation_link import inspect
 from paper_live_signal_adapter import classify
+from paper_observation_alignment import align
 
 def main():
     token = os.environ["PAPER_TOKEN"]
@@ -45,6 +46,7 @@ def main():
     observations.execute("CREATE TABLE IF NOT EXISTS worker_observations (worker TEXT PRIMARY KEY, received REAL NOT NULL, count INTEGER NOT NULL, payload TEXT NOT NULL)")
     observations.execute("CREATE TABLE IF NOT EXISTS worker_observation_history (id INTEGER PRIMARY KEY, worker TEXT NOT NULL, received REAL NOT NULL, payload TEXT NOT NULL)")
     observations.execute("CREATE INDEX IF NOT EXISTS observation_history_worker ON worker_observation_history(worker,id)")
+    observations.execute("CREATE TABLE IF NOT EXISTS observation_alignment (observation_id INTEGER PRIMARY KEY, worker TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL)")
     class Handler(BaseHTTPRequestHandler):
         def send_json(self, status, body):
             data = json.dumps(body, allow_nan=False).encode()
@@ -80,6 +82,9 @@ def main():
             if self.path == "/observation-history":
                 rows = observations.execute("SELECT id,worker,received,payload FROM worker_observation_history ORDER BY id DESC LIMIT 200").fetchall()
                 return self.send_json(200, {"mode":"read_only","observations":[dict(id=i,worker=w,received=t,observation=json.loads(p)) for i,w,t,p in reversed(rows)]})
+            if self.path == "/alignment-status":
+                rows=observations.execute("SELECT worker,status,count(*) FROM observation_alignment GROUP BY worker,status").fetchall()
+                return self.send_json(200,{"mode":"read_only","counts":[dict(worker=w,status=s,count=n) for w,s,n in rows]})
             if self.path == "/diagnostics":
                 rows = observations.execute("SELECT worker,received,payload FROM worker_observations").fetchall()
                 return self.send_json(200, {"mode":"read_only","workers":{w:dict(inspect(w,json.loads(p)),received=t) for w,t,p in rows}})
@@ -109,13 +114,19 @@ def main():
                     payload = json.dumps(data["observation"], allow_nan=False)
                     observations.execute("BEGIN IMMEDIATE")
                     try:
-                        observations.execute("INSERT INTO worker_observation_history(worker,received,payload) VALUES (?,?,?)",(worker,received,payload))
+                        obs_id=observations.execute("INSERT INTO worker_observation_history(worker,received,payload) VALUES (?,?,?)",(worker,received,payload)).lastrowid
+                        try:
+                            alignment=align(observations,worker,data["observation"],received)
+                        except sqlite3.Error:
+                            alignment={"worker":worker,"status":"archive_unavailable","execution_enabled":False}
+                        observations.execute("INSERT INTO observation_alignment VALUES (?,?,?,?)",(obs_id,worker,alignment["status"],json.dumps(alignment,allow_nan=False)))
                         observations.execute("INSERT INTO worker_observations VALUES (?,?,1,?) ON CONFLICT(worker) DO UPDATE SET received=excluded.received,count=count+1,payload=excluded.payload",(worker,received,payload))
                         observations.execute("COMMIT")
                     except BaseException:
                         observations.execute("ROLLBACK")
                         raise
                     print(json.dumps({"event":"PAPER_WORKER_CONNECTED","worker":worker,"received":received,"observation_event":data["observation"].get("event","snapshot")}),flush=True)
+                    print(json.dumps(dict(alignment,event="PAPER_OBSERVATION_ALIGNMENT",observation_id=obs_id)),flush=True)
                     diagnostic=classify(worker,data["observation"],received)
                     if diagnostic["status"]!="unsupported_signal":
                         print(json.dumps(dict(diagnostic,observation_event=diagnostic["event"],event="PAPER_SIGNAL_CLASSIFIED")),flush=True)
