@@ -50,3 +50,15 @@ class ReplayTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.r.append("1",self.event(now=True))
     def test_invalid_start(self):
         with self.assertRaises(ValueError): Replay(self.path,"other",float("inf"))
+
+    def test_performance_missing(self):
+        self.assertTrue(all(a["net_pnl"] is None and a["status"] == "no_fill_evidence" for a in self.r.performance().values()))
+    def test_performance_roundtrip(self):
+        self.r.append("1",self.event())
+        self.assertIsNone(self.r.performance()[WORKERS[0]]["net_pnl"])
+        self.r.append("2",self.event(action="sell",price=".60",now=1020,quote_time=1020))
+        result=self.r.performance()[WORKERS[0]]
+        self.assertEqual(result["net_pnl"],"1.80")
+        self.assertEqual(float(result["return_pct"]),.72)
+        self.assertEqual(result["fills"],2)
+        self.assertIsNone(self.r.performance()[WORKERS[1]]["net_pnl"])
