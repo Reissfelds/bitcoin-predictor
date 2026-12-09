@@ -1,5 +1,7 @@
 """Read-only research API. Exposes public market/model data only."""
 import os
+import hmac
+from datetime import timedelta
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
@@ -68,6 +70,30 @@ def response(path, limit):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlsplit(self.path)
+        if parsed.path == "/api/research/forecasts":
+            token = os.environ.get("RESEARCH_REPORT_TOKEN")
+            if not token or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + token):
+                return self.send_json(401, {"error":"unauthorized"})
+            try:
+                args = parse_qs(parsed.query)
+                start = datetime.fromisoformat(args["start"][0].replace("Z","+00:00"))
+                end = datetime.fromisoformat(args["end"][0].replace("Z","+00:00"))
+                if start.tzinfo is None or end.tzinfo is None or not timedelta(0) < end-start <= timedelta(days=7):
+                    raise ValueError()
+                dataset = args.get("dataset", ["v8"])[0]
+                tables = {"v8":"v8_shadow_forecasts", "v82":"v82_forecasts"}
+                table = tables[dataset]
+                limit = int(args.get("limit", ["1000"])[0])
+                offset = int(args.get("offset", ["0"])[0])
+                if not 1 <= limit <= 5000 or not 0 <= offset <= 1000000:
+                    raise ValueError()
+            except (ValueError, KeyError, IndexError):
+                return self.send_json(400, {"error":"valid UTC start/end, dataset, limit and offset required"})
+            try:
+                rows = query("SELECT * FROM " + table + " WHERE recorded >= %s AND recorded < %s ORDER BY recorded, boundary, model, version" + (", timeframe, expiry" if dataset == "v82" else "") + " LIMIT %s OFFSET %s", (start,end,limit+1,offset))
+                return self.send_json(200, {"research_only":True,"dataset":dataset,"data":rows[:limit],"next_offset":offset+limit if len(rows)>limit else None})
+            except Exception:
+                return self.send_json(503, {"error":"data_unavailable"})
         try:
             limit = int(parse_qs(parsed.query).get("limit", ["100"])[0])
             if not 1<=limit<=1000: raise ValueError()
