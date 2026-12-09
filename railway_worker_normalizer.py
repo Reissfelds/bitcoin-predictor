@@ -7,6 +7,8 @@ def normalize(row):
     attrs = row.get("attributes", [])
     data = {}
     for attr in attrs:
+        if attr["key"] in data:
+            raise ValueError("duplicate attribute")
         try:
             data[attr["key"]] = json.loads(attr["value"])
         except (ValueError, TypeError):
@@ -23,6 +25,11 @@ def normalize(row):
     record = dict(event=event, worker=data["experiment"], ticker=data["ticker"],
                   side=side, issued_at=origin, due_at=origin+horizon,
                   horizon=horizon, signal=data.get("signal"))
+    required = ("predicted_bid", "initial_bid", "actual_bid") if event == "ENTRY_EXIT_SCORE" else ("predicted_bid", "initial_bid")
+    if any(key not in data or data[key] is None for key in required):
+        raise ValueError("missing required price")
+    if not isfinite(record["due_at"]):
+        raise ValueError("invalid deadline")
     for key in ("predicted_bid", "initial_bid", "actual_bid"):
         if key in data:
             price = float(data[key])
@@ -31,7 +38,7 @@ def normalize(row):
             record[key] = price
     if event == "ENTRY_EXIT_SCORE":
         observed = float(data["observed_at"])
-        if not isfinite(observed) or observed < origin:
+        if not isfinite(observed) or observed < record["due_at"]:
             raise ValueError("invalid observation")
         record["observed_at"] = observed
         record["outcome_delay"] = observed - record["due_at"]
