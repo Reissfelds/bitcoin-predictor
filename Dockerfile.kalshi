@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY requirements-kalshi.txt .
+RUN pip install --no-cache-dir -r requirements-kalshi.txt
+COPY kalshi_feed_probe.py kalshi_target_velocity.py test_kalshi_target_velocity.py ./
+RUN python -m unittest -v test_kalshi_target_velocity
+CMD ["python", "-u", "kalshi_feed_probe.py"]
