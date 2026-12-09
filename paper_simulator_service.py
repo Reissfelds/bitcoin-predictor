@@ -127,6 +127,8 @@ def main():
     print(json.dumps({"event":"PAPER_SERVICE_READY","session":session,"start":start,"workers":bridge.report()}),flush=True)
     if os.environ.get("PAPER_MARKET_DATA_URL"):
         threading.Thread(target=monitor_market_data,args=(os.environ["PAPER_MARKET_DATA_URL"],),daemon=True).start()
+    from paper_official_settlement import monitor
+    threading.Thread(target=monitor,args=(path,session,start),daemon=True).start()
     try:
         server.serve_forever()
     finally:
