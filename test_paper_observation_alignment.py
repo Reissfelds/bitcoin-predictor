@@ -31,3 +31,19 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual(r["clock_lead_ms"],50)
     def test_diagnostic(self):
         self.assertEqual(align(self.db,WORKERS[3],dict(event="TREND_INPUT_ERROR"),120)["status"],"diagnostic_only")
+
+    def test_normalized_origin(self):
+        o=dict(event="ENTRY_EXIT_FORECAST",origin=120.003,ticker="KXBTC15M-A",clock_probe=dict(offset_ns=-8000000,uncertainty_ns=2000000,age_ms=100))
+        r=align(self.db,WORKERS[0],o,120)
+        self.assertEqual(r["status"],"aligned_explicit_contract")
+        self.assertEqual(r["original_origin"],120.003)
+        self.assertAlmostEqual(r["normalized_origin"],119.995)
+    def test_latency_spike(self):
+        o=dict(event="ENTRY_EXIT_FORECAST",origin=119.9,clock_probe=dict(offset_ns=42589314,uncertainty_ns=53339508,age_ms=100))
+        self.assertEqual(align(self.db,WORKERS[0],o,120)["status"],"clock_probe_rejected")
+    def test_expired_probe(self):
+        o=dict(event="ENTRY_EXIT_FORECAST",origin=119.9,clock_probe=dict(offset_ns=-8000000,uncertainty_ns=2000000,age_ms=16000))
+        self.assertEqual(align(self.db,WORKERS[0],o,120)["status"],"clock_probe_rejected")
+    def test_uncertain_order(self):
+        o=dict(event="ENTRY_EXIT_FORECAST",origin=120.003,clock_probe=dict(offset_ns=-4000000,uncertainty_ns=3000000,age_ms=100))
+        self.assertEqual(align(self.db,WORKERS[0],o,120)["status"],"clock_chronology_uncertain")
