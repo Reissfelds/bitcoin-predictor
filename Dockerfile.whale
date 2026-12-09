@@ -1,6 +1,7 @@
 FROM python:3.12-slim
 WORKDIR /app
 RUN pip install --no-cache-dir 'websockets>=13,<17'
-COPY whale_shadow.py paper_worker_publisher.py ./
+COPY whale_shadow.py paper_worker_publisher.py test_paper_worker_publisher.py ./
 RUN python -m py_compile whale_shadow.py paper_worker_publisher.py && python -c 'import paper_worker_publisher; import whale_shadow'
+RUN python -m unittest -v test_paper_worker_publisher
 CMD ["python", "-u", "whale_shadow.py"]
