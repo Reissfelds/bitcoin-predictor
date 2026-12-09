@@ -47,3 +47,10 @@ class AlignmentTests(unittest.TestCase):
     def test_uncertain_order(self):
         o=dict(event="ENTRY_EXIT_FORECAST",origin=120.003,clock_probe=dict(offset_ns=-4000000,uncertainty_ns=3000000,age_ms=100))
         self.assertEqual(align(self.db,WORKERS[0],o,120)["status"],"clock_chronology_uncertain")
+
+    def test_market_age_boundary(self):
+        from paper_simulator_service import validate_book_age
+        self.assertEqual(validate_book_age({"exchange_update_ms":1000},3000),2000)
+        for data,now in [({"exchange_update_ms":1000},3001),({"exchange_update_ms":1001},1000),({"exchange_update_ms":True},1000),({},1000)]:
+            with self.assertRaises(ValueError):
+                validate_book_age(data,now)
