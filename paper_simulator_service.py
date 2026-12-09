@@ -12,14 +12,18 @@ def read_market_data(url):
         raise ValueError('unverified or stale diagnostic book')
     return data
 
-def monitor_market_data(url):
+def monitor_market_data(url, path):
+    db=sqlite3.connect(path,timeout=10,isolation_level=None)
+    db.execute('CREATE TABLE IF NOT EXISTS market_book_history (ticker TEXT NOT NULL, sequence INTEGER NOT NULL, exchange_ms INTEGER NOT NULL, captured_ms INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(ticker,sequence))')
+    db.execute('CREATE INDEX IF NOT EXISTS market_book_time ON market_book_history(exchange_ms)')
     while True:
         try:
             data=read_market_data(url)
+            db.execute('INSERT OR IGNORE INTO market_book_history VALUES (?,?,?,?,?)',(data['ticker'],data['sequence'],data['exchange_update_ms'],time.time_ns()//1000000,json.dumps(data,allow_nan=False)))
             print(json.dumps({'event':'PAPER_MARKET_DATA_CONNECTED','ticker':data['ticker'],'sequence':data['sequence'],'age_ms':time.time_ns()//1000000-data['exchange_update_ms'],'execution_enabled':False}),flush=True)
-        except (OSError,ValueError,KeyError,TypeError) as exc:
+        except (OSError,ValueError,KeyError,TypeError,sqlite3.Error) as exc:
             print(json.dumps({'event':'PAPER_MARKET_DATA_UNAVAILABLE','kind':type(exc).__name__}),flush=True)
-        time.sleep(5)
+        time.sleep(1)
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from paper_execution_bridge import ExecutionBridge
 from paper_live_observation_link import inspect
@@ -67,6 +71,12 @@ def main():
             if self.path == "/history":
                 snapshot = bridge.replay.snapshot()
                 return self.send_json(200, {"session":session,"workers":{w:{"journal":a["journal"][-200:]} for w,a in snapshot.items()}})
+            if self.path == "/archive-status":
+                try:
+                    n,first,last=observations.execute("SELECT count(*),min(exchange_ms),max(exchange_ms) FROM market_book_history").fetchone()
+                    return self.send_json(200,{"mode":"read_only","books":n,"first_exchange_ms":first,"last_exchange_ms":last,"observations":observations.execute("SELECT count(*) FROM worker_observation_history").fetchone()[0]})
+                except sqlite3.Error:
+                    return self.send_json(503,{"error":"archive not ready"})
             if self.path == "/observation-history":
                 rows = observations.execute("SELECT id,worker,received,payload FROM worker_observation_history ORDER BY id DESC LIMIT 200").fetchall()
                 return self.send_json(200, {"mode":"read_only","observations":[dict(id=i,worker=w,received=t,observation=json.loads(p)) for i,w,t,p in reversed(rows)]})
@@ -130,7 +140,7 @@ def main():
     server = Server(("::",int(os.environ.get("PORT","8080"))),Handler)
     print(json.dumps({"event":"PAPER_SERVICE_READY","session":session,"start":start,"workers":bridge.report()}),flush=True)
     if os.environ.get("PAPER_MARKET_DATA_URL"):
-        threading.Thread(target=monitor_market_data,args=(os.environ["PAPER_MARKET_DATA_URL"],),daemon=True).start()
+        threading.Thread(target=monitor_market_data,args=(os.environ["PAPER_MARKET_DATA_URL"],path),daemon=True).start()
     from paper_official_settlement import monitor
     threading.Thread(target=monitor,args=(path,session,start),daemon=True).start()
     try:
