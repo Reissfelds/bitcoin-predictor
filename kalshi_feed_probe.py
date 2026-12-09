@@ -55,11 +55,19 @@ async def run():
                     if typ=="subscribed":
                         print("SUBSCRIPTION_ACK",flush=True)
                     if typ=="cfbenchmarks_value_5hz":
-                        count+=1
-                        if count==1 or time.monotonic()-start>=10:
-                            print(json.dumps({"event":"INDEX_FRAME_RECEIVED","channel":typ,"frames":count,"elapsed_seconds":round(time.monotonic()-start,3),"payload_fields":list(msg.get("msg",{}).keys()) if isinstance(msg.get("msg"),dict) else []}),flush=True)
-                            count=0
-                            start=time.monotonic()
+                        from decimal import Decimal, InvalidOperation
+                        payload=msg.get("msg",{})
+                        try:
+                            if payload.get("index_id")!="BRTI":
+                                continue
+                            price=Decimal(str(payload["value_usd"]))
+                            source_ms=int(payload["source_ts_ms"])
+                            received_ms=time.time_ns()//1000000
+                            if not price.is_finite() or price<=0 or not -1000<=received_ms-source_ms<=5000:
+                                continue
+                        except (KeyError,TypeError,ValueError,InvalidOperation,AttributeError):
+                            continue
+                        print(json.dumps({"event":"BRTI_PRICE","index":"BRTI","price_usd":str(price),"source_ts_ms":source_ms,"received_ts_ms":received_ms,"lag_ms":received_ms-source_ms}),flush=True)
         except Exception as e:
             status=getattr(getattr(e,"response",None),"status_code",None)
             print("CONNECTION_ERROR",type(e).__name__,status,flush=True)
